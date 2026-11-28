@@ -4,7 +4,7 @@
 
 **Audience**: Software distributors who need to hand off ready-to-run todos-cli copies for ARM devices.
 
-**Scope**: Produce distribution archives for Linux on `arm64 (AArch64)`, `armv7 (32-bit ARM)`, and `x86_64`, from binaries supplied by the project maintainer or generated locally as described in Section 3.
+**Scope**: Produce distribution archives for Linux on `arm64 (AArch64)`, `arm-unknown-linux-gnueabihf`, and `x86_64`, from binaries supplied by the project maintainer or generated locally as described in Section 3.
 
 **What you will produce**: One compressed archive per target, each containing the runnable copy, the canonical template set, and this guide.
 
@@ -17,7 +17,7 @@ Use these labels everywhere — in archive names, folder names, and any handoff 
 | Target | Canonical label | Archive suffix |
 |--------|-----------------|----------------|
 | 64-bit ARM | `arm64 (AArch64)` | `arm64` |
-| 32-bit ARM | `armv7 (32-bit ARM)` | `armv7` |
+| 32-bit ARM | `arm-unknown-linux-gnueabihf` | `arm-unknown-linux-gnueabihf.2.31` |
 | 64-bit x86 | `x86_64` | `x86_64` |
 
 Only these three Linux targets are supported. Other operating systems, other 32-bit ARM revisions, and other x86 variants are **not** covered by this guide; do not describe a package as supported if it targets anything else.
@@ -26,7 +26,7 @@ Only these three Linux targets are supported. Other operating systems, other 32-
 
 Before you start, make sure you have:
 
-- A **binary** per target (`arm64`, `armv7`, `x86_64`), either maintainer-supplied prebuilt or generated locally.
+- A **binary** per target (`arm64`, `arm-unknown-linux-gnueabihf.2.31`, `x86_64`), either maintainer-supplied prebuilt or generated locally.
 - The **SHA-256 value** for each binary — supplied by the maintainer, or recorded by you in a checksum file if you generate it.
 - The canonical template set: `header.md`, `1.md` through `7.md`, and `todos_due_times.csv`.
 - A standard archive utility (`tar`), a checksum utility (`shasum -a 256` on macOS or `sha256sum` on Linux), and `file` for metadata inspection.
@@ -46,11 +46,13 @@ Before building, confirm each item below:
 |--------------|---------|--------------|
 | Rust toolchain | Runs the standard build tooling | `rustc --version` and `cargo --version` succeed |
 | `aarch64-unknown-linux-gnu` target | Produces the 64-bit ARM binary | Listed by `rustup target list --installed` |
-| `armv7-unknown-linux-gnueabihf` target | Produces the 32-bit ARM binary | Listed by `rustup target list --installed` |
+| `arm-unknown-linux-gnueabihf` target | Produces the 32-bit ARM binary against glibc 2.31 | Listed by `rustup target list --installed` |
 | `aarch64-linux-gnu-gcc` cross linker | Links the 64-bit ARM binary | `command -v aarch64-linux-gnu-gcc` returns a path |
 | `arm-linux-gnueabihf-gcc` cross linker | Links the 32-bit ARM binary | `command -v arm-linux-gnueabihf-gcc` returns a path |
 | `x86_64-unknown-linux-gnu` target | Produces the 64-bit x86 binary | Listed by `rustup target list --installed` |
 | Source checkout | Provides the code to build | A fresh checkout of the project repository pinned to a stated release version |
+
+The `arm-unknown-linux-gnueabihf` binary must be built in an environment that provides glibc 2.31 — the `.2.31` suffix in the archive name states that compatibility guarantee. The release workflow uses a Debian bullseye container for this target; do not claim the `.2.31` suffix for a binary built against a newer glibc.
 
 No cross linker is required for `x86_64` when building on an x86_64 Linux host; the system linker is used. On a different host, install the appropriate x86_64 Linux cross linker and select it with the standard per-target linker setting.
 
@@ -81,25 +83,32 @@ Install any missing target with `rustup target add <target-name>` and install th
 
 The 64-bit path can be used on its own; it does not require the 32-bit build.
 
-### 3.3 Generate the `armv7 (32-bit ARM)` binary
+### 3.3 Generate the `arm-unknown-linux-gnueabihf` binary (glibc 2.31)
 
-1. Select the 32-bit cross linker for this build:
+This build must run in an environment with glibc 2.31. Debian bullseye provides it; the example below builds inside a container so the resulting archive can honestly carry the `.2.31` suffix:
 
-   ```sh
-   export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc
-   ```
+```sh
+docker run --rm -v "$PWD:/work" -w /work debian:bullseye-slim bash -euo pipefail -c '
+  sed -i "s|deb.debian.org/debian-security|archive.debian.org/debian-security|g; s|security.debian.org/debian-security|archive.debian.org/debian-security|g" /etc/apt/sources.list
+  apt-get update -o Acquire::Check-Valid-Until=false
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    curl ca-certificates build-essential \
+    gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+  curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
+    | sh -s -- -y --profile minimal --default-toolchain stable --target arm-unknown-linux-gnueabihf
+  . "$HOME/.cargo/env"
+  export CARGO_TARGET_ARM_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc
+  cargo build --release --locked --target arm-unknown-linux-gnueabihf
+'
+```
 
-2. Build with the optimized release profile:
+Then:
 
-   ```sh
-   cargo build --release --target armv7-unknown-linux-gnueabihf
-   ```
+1. Read the binary from `target/arm-unknown-linux-gnueabihf/release/todos-cli`.
+2. Check its metadata as described in Section 7. It must identify a **32-bit ARM / EABI5** executable. Metadata that looks like an `arm64` binary means the wrong target or linker was used; do not package it.
+3. Record its checksum in a `SHA256SUMS` file beside the binary in its staging folder.
 
-3. Read the binary from `target/armv7-unknown-linux-gnueabihf/release/todos-cli`.
-4. Check its metadata as described in Section 7. It must identify a **32-bit ARM / EABI5** executable. Metadata that looks like an `arm64` binary means the wrong target or linker was used; do not package it.
-5. Record its checksum in a `SHA256SUMS` file beside the binary in its staging folder.
-
-The two generation paths are independent: a failure in one does not invalidate the other. The only difference between them is the target name, the linker variable, and the expected metadata.
+This path is independent of the other two; a failure here does not invalidate them. The only differences are the target, the glibc environment, the linker variable, and the expected metadata.
 
 ### 3.4 Generate the `x86_64` binary
 
@@ -119,7 +128,7 @@ The two generation paths are independent: a failure in one does not invalidate t
 4. Check its metadata as described in Section 7. It must identify a **64-bit x86-64** executable. If it does not, do not package it.
 5. Record its checksum in a `SHA256SUMS` file beside the binary in its staging folder.
 
-This path is independent of the two ARM paths. The release workflow builds this target as its additional matrix entry.
+This path is independent of the other two. The release workflow builds this target as its additional matrix entry.
 
 ### 3.5 Hand off to the packaging steps
 
@@ -133,7 +142,7 @@ If a prerequisite is missing, a build fails, the metadata disagrees with the lab
 
 ## 4. Archive layout and naming
 
-Produce exactly one archive per target, named `todos-cli-<version>-<arch>.tar.gz`, where `<arch>` is `arm64`, `armv7`, or `x86_64`. Each archive extracts to a single top-level folder:
+Produce exactly one archive per target, named `todos-cli-<version>-<arch>.tar.gz`, where `<arch>` is `arm64`, `arm-unknown-linux-gnueabihf.2.31`, or `x86_64`. Each archive extracts to a single top-level folder:
 
 ```text
 todos-cli-<version>-<arch>/
@@ -174,7 +183,7 @@ Repeat for every target. A package may never be handed off with a binary whose c
 
 Before releasing either archive, confirm every item below:
 
-- [ ] Archive name contains the correct `<arch>` suffix (`arm64`, `armv7`, or `x86_64`).
+- [ ] Archive name contains the correct `<arch>` suffix (`arm64`, `arm-unknown-linux-gnueabihf.2.31`, or `x86_64`).
 - [ ] Binary's metadata agrees with the label claimed by the archive (Section 7).
 - [ ] Checksum matched the maintainer-published value (Section 5).
 - [ ] `todos-cli` is present at the top level.
@@ -193,7 +202,7 @@ file <path-to-binary>
 ```
 
 - For `arm64 (AArch64)`, expect output identifying a **64-bit ARM / AArch64** executable.
-- For `armv7 (32-bit ARM)`, expect output identifying a **32-bit ARM / EABI5** executable.
+- For `arm-unknown-linux-gnueabihf`, expect output identifying a **32-bit ARM / EABI5** executable.
 - For `x86_64`, expect output identifying a **64-bit x86-64** executable.
 
 The metadata must agree with the label you intend to use. If the label and the binary's own metadata disagree, stop and request the correct binary from the maintainer. Label agreement alone is not proof of identity — always check both signals.
@@ -221,18 +230,18 @@ Follow these steps in order, substituting your actual version and paths:
 
 8. Apply the completeness check in Section 6. Only then is the archive ready to hand off.
 
-## 9. Produce the `armv7 (32-bit ARM)` distribution
+## 9. Produce the `arm-unknown-linux-gnueabihf` distribution
 
-Repeat the Section 8 steps using the `armv7` inputs:
+Repeat the Section 8 steps using the `arm-unknown-linux-gnueabihf.2.31` inputs:
 
-1. Obtain the `armv7` prebuilt binary and its published SHA-256 value from the maintainer.
+1. Obtain the `arm-unknown-linux-gnueabihf.2.31` prebuilt binary and its published SHA-256 value from the maintainer.
 2. Verify the checksum (Section 5); stop and request a replacement on mismatch.
-3. Confirm the metadata matches `armv7 (32-bit ARM)` (Section 7).
-4. Stage the files in `todos-cli-<version>-armv7/`.
+3. Confirm the metadata matches `arm-unknown-linux-gnueabihf` (Section 7).
+4. Stage the files in `todos-cli-<version>-arm-unknown-linux-gnueabihf.2.31/`.
 5. Create the archive:
 
    ```sh
-   tar -czf todos-cli-<version>-armv7.tar.gz -C <staging-parent> todos-cli-<version>-armv7
+   tar -czf todos-cli-<version>-arm-unknown-linux-gnueabihf.2.31.tar.gz -C <staging-parent> todos-cli-<version>-arm-unknown-linux-gnueabihf.2.31
    ```
 
 6. Inspect it with `tar -tzf` and apply the Section 6 completeness check.
@@ -255,7 +264,7 @@ Repeat the Section 8 steps using the `x86_64` inputs:
 
 6. Inspect it with `tar -tzf` and apply the Section 6 completeness check.
 
-This procedure is independent of the two ARM procedures. All three archives must produce identical output for the same year and month.
+This procedure is independent of the other two. All three archives must produce identical output for the same year and month.
 
 ## 11. Environment variables for recipients
 
@@ -311,11 +320,12 @@ If a required template is absent, the completeness check in Section 6 catches it
 |-----------|-----------------|
 | Checksum does not match the published value | Stop, request a replacement from the maintainer, and package nothing |
 | Binary metadata disagrees with the intended architecture label | Stop and request the correct binary |
+| A `.2.31` archive was built against a newer glibc | Rebuild in the glibc 2.31 environment; do not publish the misleading suffix |
 | A required template is missing | Fail the completeness check and repackage before handoff |
 | `TODOS_DEFAULT_PATH` is unset and no explicit path is supplied | Recipients can rely on the current directory; see Section 11 |
 | No target hardware available for testing | Use the metadata check in Section 7; runtime checks are optional |
 
 ## 14. Self-containment and support boundary
 
-This document is self-contained: you do not need any other project documentation to produce or validate any distribution. It covers exactly three supported Linux targets — `arm64 (AArch64)`, `armv7 (32-bit ARM)`, and `x86_64` — and no others. All three archives must produce equivalent output for the same year and month. Anything outside this boundary is unsupported and must not be described as covered by this guide.
+This document is self-contained: you do not need any other project documentation to produce or validate any distribution. It covers exactly three supported Linux targets — `arm64 (AArch64)`, `arm-unknown-linux-gnueabihf`, and `x86_64` — and no others. All three archives must produce equivalent output for the same year and month. Anything outside this boundary is unsupported and must not be described as covered by this guide.
 
