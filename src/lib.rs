@@ -4,8 +4,11 @@ pub mod parser;
 use chrono::Datelike;
 use chrono::NaiveDate;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tera::{Context, Tera};
+
+use crate::calendar::generate_ics;
+use crate::parser::{CsvParser, MdParser};
 
 pub struct Todos {
     // Add fields as needed, e.g. year, month, days, etc.
@@ -71,6 +74,30 @@ pub fn create_todos_file(todos: &Todos) -> Result<(), Box<dyn std::error::Error>
     fs::write(&output_path, content)?;
 
     println!("Archivo TODOS creado: {}", output_path.display());
+    Ok(())
+}
+
+/// Write the monthly ICS calendar for an already-generated TODOS markdown file.
+///
+/// Scheduling rules are read from `rules_path`; any failure is returned to the
+/// caller so the CLI can report it and exit non-zero without leaving a partial file.
+pub fn create_ics_file(todos: &Todos, rules_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let md_filename = format!("TODOS - {:04}{:02}.md", todos.year, todos.month);
+    let md_content = fs::read_to_string(todos.path.join(md_filename))?;
+    let items = MdParser::parse(&md_content);
+
+    let csv = fs::read_to_string(rules_path)?;
+    let rules = CsvParser::parse(&csv);
+    if rules.is_empty() {
+        return Err("no valid scheduling rules found in calendar data".into());
+    }
+
+    let name = format!("TODOS - {:04}{:02}", todos.year, todos.month);
+    let ics_content = generate_ics(&name, &items, &rules);
+    let ics_filename = format!("TODOS - {:04}{:02}.ics", todos.year, todos.month);
+    let ics_path = todos.path.join(ics_filename);
+    fs::write(&ics_path, ics_content)?;
+    println!("Archivo ICS creado: {}", ics_path.display());
     Ok(())
 }
 
@@ -228,5 +255,71 @@ mod tests {
 
         // Clean up
         fs::remove_file(expected_file).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod ics_tests {
+    use super::*;
+    use std::fs;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "todos-ics-{}-{}-{}",
+            name,
+            std::process::id(),
+            nanos
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn create_ics_file_writes_calendar() {
+        let dir = temp_dir("write");
+        let todos = Todos::new(2026, 11, dir.clone());
+        fs::write(
+            dir.join("TODOS - 202611.md"),
+            "## 20261101 - Lunes\n\n- [ ] 1. Ejercicio\n",
+        )
+        .unwrap();
+        let rules = dir.join("rules.csv");
+        fs::write(&rules, "weekday,priority,hour,minutes\nLunes,1,9:00,30\n").unwrap();
+
+        let result = create_ics_file(&todos, &rules);
+        assert!(
+            result.is_ok(),
+            "ICS writer should succeed: {:?}",
+            result.err()
+        );
+        assert!(
+            dir.join("TODOS - 202611.ics").exists(),
+            "ICS file should be written"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn create_ics_file_fails_when_rules_are_missing() {
+        let dir = temp_dir("missing-rules");
+        let todos = Todos::new(2026, 11, dir.clone());
+        fs::write(
+            dir.join("TODOS - 202611.md"),
+            "## 20261101 - Lunes\n\n- [ ] 1. Ejercicio\n",
+        )
+        .unwrap();
+        let rules = dir.join("rules.csv");
+
+        let result = create_ics_file(&todos, &rules);
+        assert!(result.is_err(), "missing scheduling data must be an error");
+        assert!(
+            !dir.join("TODOS - 202611.ics").exists(),
+            "no partial calendar should be left behind"
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

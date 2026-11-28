@@ -27,6 +27,21 @@ fn run_cli(year: i32, month: u32, out_dir: &Path) -> std::process::Output {
         .expect("Failed to run CLI")
 }
 
+fn run_cli_with_ics(year: i32, month: u32, out_dir: &Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_todos-cli"))
+        .args([
+            "--year",
+            &year.to_string(),
+            "--month",
+            &month.to_string(),
+            "--path",
+            out_dir.to_str().unwrap(),
+            "--generate-ics",
+        ])
+        .output()
+        .expect("Failed to run CLI")
+}
+
 fn temp_dir(prefix: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -77,7 +92,7 @@ fn day_headings(md: &str) -> Vec<String> {
 #[test]
 fn test_full_pipeline_generates_md_and_ics_side_by_side() {
     let dir = temp_dir("pipeline");
-    let output = run_cli(2026, 7, &dir);
+    let output = run_cli_with_ics(2026, 7, &dir);
     assert!(output.status.success(), "CLI should exit successfully");
 
     let md_path = dir.join("TODOS - 202607.md");
@@ -163,7 +178,7 @@ fn test_all_seven_weekday_templates_exercised() {
 #[test]
 fn test_ics_has_valid_vcalendar_structure() {
     let dir = temp_dir("vcalendar");
-    let output = run_cli(2026, 7, &dir);
+    let output = run_cli_with_ics(2026, 7, &dir);
     assert!(output.status.success(), "CLI should exit successfully");
 
     let ics = fs::read_to_string(dir.join("TODOS - 202607.ics")).unwrap();
@@ -182,7 +197,7 @@ fn test_ics_has_valid_vcalendar_structure() {
 #[test]
 fn test_vevent_count_matches_todo_count() {
     let dir = temp_dir("vevent-sync");
-    let output = run_cli(2026, 7, &dir);
+    let output = run_cli_with_ics(2026, 7, &dir);
     assert!(output.status.success(), "CLI should exit successfully");
 
     let md = fs::read_to_string(dir.join("TODOS - 202607.md")).unwrap();
@@ -202,7 +217,7 @@ fn test_vevent_count_matches_todo_count() {
 #[test]
 fn test_february_leap_year_2024_has_29_days() {
     let dir = temp_dir("feb-leap");
-    let output = run_cli(2024, 2, &dir);
+    let output = run_cli_with_ics(2024, 2, &dir);
     assert!(output.status.success(), "CLI should exit successfully");
 
     let md = fs::read_to_string(dir.join("TODOS - 202402.md")).unwrap();
@@ -234,7 +249,7 @@ fn test_february_leap_year_2024_has_29_days() {
 #[test]
 fn test_february_non_leap_year_2023_has_28_days() {
     let dir = temp_dir("feb-nonleap");
-    let output = run_cli(2023, 2, &dir);
+    let output = run_cli_with_ics(2023, 2, &dir);
     assert!(output.status.success(), "CLI should exit successfully");
 
     let md = fs::read_to_string(dir.join("TODOS - 202302.md")).unwrap();
@@ -349,7 +364,7 @@ fn test_day_headings_contiguous_across_month_start_weekdays() {
 #[test]
 fn test_temp_dir_removed_after_successful_run() {
     let dir = temp_dir("cleanup-success");
-    let output = run_cli(2026, 7, &dir);
+    let output = run_cli_with_ics(2026, 7, &dir);
     assert!(output.status.success(), "CLI should exit successfully");
 
     let md_path = dir.join("TODOS - 202607.md");
@@ -377,4 +392,117 @@ fn test_temp_dir_preserved_on_failure() {
         "Temp dir should be preserved on failure for debugging"
     );
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn test_no_flag_creates_only_markdown() {
+    let dir = temp_dir("no-flag");
+    let output = run_cli(2026, 11, &dir);
+    assert!(output.status.success(), "default run should succeed");
+
+    assert!(
+        dir.join("TODOS - 202611.md").exists(),
+        "markdown should exist"
+    );
+    assert!(
+        !dir.join("TODOS - 202611.ics").exists(),
+        "calendar must not be generated without the flag"
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn test_flag_creates_calendar_alongside_markdown() {
+    let dir = temp_dir("with-flag");
+    let output = run_cli_with_ics(2026, 11, &dir);
+    assert!(output.status.success(), "flag run should succeed");
+
+    assert!(
+        dir.join("TODOS - 202611.md").exists(),
+        "markdown should exist"
+    );
+    assert!(
+        dir.join("TODOS - 202611.ics").exists(),
+        "calendar should exist"
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn test_existing_calendar_is_preserved_without_flag() {
+    let dir = temp_dir("preserve-ics");
+    let ics_path = dir.join("TODOS - 202611.ics");
+    fs::write(&ics_path, "existing calendar").unwrap();
+
+    let output = run_cli(2026, 11, &dir);
+    assert!(output.status.success(), "default run should succeed");
+    assert_eq!(
+        fs::read_to_string(&ics_path).unwrap(),
+        "existing calendar",
+        "pre-existing calendar must be untouched"
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn test_missing_calendar_data_fails_without_partial_file() {
+    let work = temp_dir("missing-csv-work");
+    let out = temp_dir("missing-csv-out");
+    fs::create_dir_all(work.join("templates")).unwrap();
+    for entry in fs::read_dir("templates").unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|e| e.to_str()) == Some("md") {
+            fs::copy(
+                &path,
+                work.join("templates").join(path.file_name().unwrap()),
+            )
+            .unwrap();
+        }
+    }
+
+    let output = Command::new(env!("CARGO_BIN_EXE_todos-cli"))
+        .args([
+            "--year",
+            "2026",
+            "--month",
+            "11",
+            "--path",
+            out.to_str().unwrap(),
+            "--generate-ics",
+        ])
+        .current_dir(&work)
+        .output()
+        .expect("Failed to run CLI");
+
+    assert!(!output.status.success(), "missing calendar data must fail");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Error creating ICS calendar"),
+        "error should mention the calendar: {}",
+        stderr
+    );
+    assert!(
+        out.join("TODOS - 202611.md").exists(),
+        "markdown should remain"
+    );
+    assert!(
+        !out.join("TODOS - 202611.ics").exists(),
+        "no partial calendar should be left"
+    );
+    fs::remove_dir_all(&work).unwrap();
+    fs::remove_dir_all(&out).unwrap();
+}
+
+#[test]
+fn test_markdown_output_is_identical_with_and_without_flag() {
+    let a = temp_dir("md-default");
+    let b = temp_dir("md-flag");
+    assert!(run_cli(2026, 10, &a).status.success());
+    assert!(run_cli_with_ics(2026, 10, &b).status.success());
+
+    let md_a = fs::read_to_string(a.join("TODOS - 202610.md")).unwrap();
+    let md_b = fs::read_to_string(b.join("TODOS - 202610.md")).unwrap();
+    assert_eq!(md_a, md_b, "flag must not change markdown output");
+    fs::remove_dir_all(&a).unwrap();
+    fs::remove_dir_all(&b).unwrap();
 }
