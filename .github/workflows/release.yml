@@ -1,0 +1,205 @@
+name: Release
+
+# Publishes todos-cli distribution archives to a GitHub Release when a version
+# tag (e.g. v0.1.0) is pushed. Follows arm-distribution-guide.md:
+#   - arm64 (AArch64)    -> aarch64-unknown-linux-gnu
+#   - armv7 (32-bit ARM) -> armv7-unknown-linux-gnueabihf
+#   - x86_64 (extra)     -> x86_64-unknown-linux-gnu (NOT covered by the guide)
+
+on:
+  push:
+    tags:
+      - "v*"
+
+env:
+  BIN_NAME: todos-cli
+  # Adjust these two paths to match where the files live in your repository.
+  TEMPLATES_DIR: templates
+  GUIDE_SRC: docs/arm-distribution-guide.md
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Package ${{ matrix.arch }}
+    # Older Ubuntu = older glibc, so binaries run on more distributions.
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            label: "arm64 (AArch64)"
+            target: aarch64-unknown-linux-gnu
+            linker_pkg: gcc-aarch64-linux-gnu
+            linker: aarch64-linux-gnu-gcc
+            linker_env: CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER
+            file_pattern: "64-bit.*ARM aarch64"
+          - arch: armv7
+            label: "armv7 (32-bit ARM)"
+            target: armv7-unknown-linux-gnueabihf
+            linker_pkg: gcc-arm-linux-gnueabihf
+            linker: arm-linux-gnueabihf-gcc
+            linker_env: CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER
+            file_pattern: "32-bit.*ARM.*EABI5"
+          - arch: x86_64
+            label: "x86_64"
+            target: x86_64-unknown-linux-gnu
+            linker_pkg: ""
+            linker: ""
+            linker_env: ""
+            file_pattern: "64-bit.*x86-64"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check tag matches Cargo.toml version
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          CARGO_VERSION="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
+          if [ "$TAG_VERSION" != "$CARGO_VERSION" ]; then
+            echo "::error::Tag version ($TAG_VERSION) does not match Cargo.toml version ($CARGO_VERSION)"
+            exit 1
+          fi
+          echo "VERSION=$TAG_VERSION" >> "$GITHUB_ENV"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install cross linker
+        if: matrix.linker_pkg != ''
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.linker_pkg }}
+          command -v ${{ matrix.linker }}
+          echo "${{ matrix.linker_env }}=${{ matrix.linker }}" >> "$GITHUB_ENV"
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build (release profile)
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Confirm architecture identity (${{ matrix.label }})
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/release/${BIN_NAME}"
+          INFO="$(file "$BIN")"
+          echo "$INFO"
+          if ! echo "$INFO" | grep -Eq "${{ matrix.file_pattern }}"; then
+            echo "::error::Binary metadata does not match ${{ matrix.label }}; refusing to package."
+            exit 1
+          fi
+
+      - name: Record and verify binary checksum
+        run: |
+          set -euo pipefail
+          cd "target/${{ matrix.target }}/release"
+          sha256sum "${BIN_NAME}" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Stage and archive
+        run: |
+          set -euo pipefail
+          NAME="${BIN_NAME}-${VERSION}-${{ matrix.arch }}"
+          STAGE="stage/${NAME}"
+          mkdir -p "${STAGE}/templates"
+
+          cp "target/${{ matrix.target }}/release/${BIN_NAME}" "${STAGE}/${BIN_NAME}"
+          chmod +x "${STAGE}/${BIN_NAME}"
+
+          for f in header.md 1.md 2.md 3.md 4.md 5.md 6.md 7.md todos_due_times.csv; do
+            if [ ! -f "${TEMPLATES_DIR}/${f}" ]; then
+              echo "::error::Missing template: ${TEMPLATES_DIR}/${f}"
+              exit 1
+            fi
+            cp "${TEMPLATES_DIR}/${f}" "${STAGE}/templates/${f}"
+          done
+
+          if [ ! -f "${GUIDE_SRC}" ]; then
+            echo "::error::Missing guide: ${GUIDE_SRC}"
+            exit 1
+          fi
+          cp "${GUIDE_SRC}" "${STAGE}/ARM-DISTRIBUTION-GUIDE.md"
+
+          tar -czf "${NAME}.tar.gz" -C stage "${NAME}"
+
+          # Release assets
+          mkdir -p dist
+          mv "${NAME}.tar.gz" dist/
+          cp "target/${{ matrix.target }}/release/SHA256SUMS" "dist/${NAME}.binary.sha256"
+          (cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
+
+          echo "NAME=${NAME}" >> "$GITHUB_ENV"
+
+      - name: Pre-handoff completeness check
+        run: |
+          set -euo pipefail
+          LISTING="$(tar -tzf "dist/${NAME}.tar.gz")"
+          echo "$LISTING"
+          REQUIRED=(
+            "${NAME}/${BIN_NAME}"
+            "${NAME}/ARM-DISTRIBUTION-GUIDE.md"
+            "${NAME}/templates/header.md"
+            "${NAME}/templates/1.md"
+            "${NAME}/templates/2.md"
+            "${NAME}/templates/3.md"
+            "${NAME}/templates/4.md"
+            "${NAME}/templates/5.md"
+            "${NAME}/templates/6.md"
+            "${NAME}/templates/7.md"
+            "${NAME}/templates/todos_due_times.csv"
+          )
+          for item in "${REQUIRED[@]}"; do
+            if ! echo "$LISTING" | grep -Fxq "$item"; then
+              echo "::error::Archive is missing: $item"
+              exit 1
+            fi
+          done
+          echo "Completeness check passed."
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: dist-*
+          merge-multiple: true
+
+      - name: Combined checksum file for archives
+        run: |
+          set -euo pipefail
+          cd dist
+          cat ./*.tar.gz.sha256 > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          ls -l
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
