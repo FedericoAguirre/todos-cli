@@ -3,7 +3,7 @@ name: Release
 # Publishes todos-cli distribution archives to a GitHub Release when a version
 # tag (e.g. v0.2.0) is pushed. Follows docs/arm-distribution-guide.md:
 #   - arm64 (AArch64)                       -> aarch64-unknown-linux-gnu
-#   - arm-unknown-linux-gnueabihf (.2.31)   -> arm-unknown-linux-gnueabihf, glibc 2.31
+#   - arm-unknown-linux-gnueabihf (.2.31)   -> native ARMv6 build in Raspbian bullseye (glibc 2.31)
 #   - x86_64                                -> x86_64-unknown-linux-gnu
 
 on:
@@ -37,17 +37,20 @@ jobs:
             linker_env: CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER
             file_pattern: "64-bit.*ARM aarch64"
             artifact_key: arm64
-            container_image: ""
+            binary_dir: target/aarch64-unknown-linux-gnu/release
+            native: false
           - arch: arm-unknown-linux-gnueabihf.2.31
-            label: "arm-unknown-linux-gnueabihf (glibc 2.31)"
-            target: arm-unknown-linux-gnueabihf
+            # Built natively for ARMv6: cross-compiling with Debian armhf produces
+            # ARMv7/VFPv3 code that crashes on Raspberry Pi 1 (ARMv6/VFPv2).
+            label: "arm-unknown-linux-gnueabihf (ARMv6, glibc 2.31)"
+            target: ""
             linker_pkg: ""
-            linker: arm-linux-gnueabihf-gcc
-            linker_env: CARGO_TARGET_ARM_UNKNOWN_LINUX_GNUEABIHF_LINKER
+            linker: ""
+            linker_env: ""
             file_pattern: "32-bit.*ARM.*EABI5"
             artifact_key: arm-gnueabihf-231
-            # Debian bullseye ships glibc 2.31, so the binary runs on older systems.
-            container_image: debian:bullseye-slim
+            binary_dir: target/release
+            native: true
           - arch: x86_64
             label: "x86_64"
             target: x86_64-unknown-linux-gnu
@@ -56,7 +59,8 @@ jobs:
             linker_env: ""
             file_pattern: "64-bit.*x86-64"
             artifact_key: x86_64
-            container_image: ""
+            binary_dir: target/x86_64-unknown-linux-gnu/release
+            native: false
 
     steps:
       - name: Checkout
@@ -74,6 +78,7 @@ jobs:
           echo "VERSION=$TAG_VERSION" >> "$GITHUB_ENV"
 
       - name: Install Rust toolchain
+        if: '!matrix.native'
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -90,46 +95,39 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          key: ${{ matrix.arch }}
 
       - name: Build (release profile)
-        if: matrix.container_image == ''
+        if: '!matrix.native'
         run: cargo build --release --locked --target ${{ matrix.target }}
 
-      - name: Build (release profile, glibc 2.31 container)
-        if: matrix.container_image != ''
-        env:
-          TARGET: ${{ matrix.target }}
-          LINKER: ${{ matrix.linker }}
-          LINKER_ENV: ${{ matrix.linker_env }}
+      - name: Build (release profile, native ARMv6)
+        if: matrix.native
         run: |
           set -euo pipefail
           HOST_UID=$(id -u)
           HOST_GID=$(id -g)
           export HOST_UID HOST_GID
           docker run --rm \
-            -e TARGET -e LINKER -e LINKER_ENV -e HOST_UID -e HOST_GID \
+            -e HOST_UID -e HOST_GID \
             -v "$PWD:/work" -w /work \
-            "${{ matrix.container_image }}" \
+            balenalib/raspberry-pi-debian:bullseye \
             bash -euo pipefail -c '
-              sed -i "s|deb.debian.org/debian-security|archive.debian.org/debian-security|g; s|security.debian.org/debian-security|archive.debian.org/debian-security|g" /etc/apt/sources.list
-              apt-get update -o Acquire::Check-Valid-Until=false
-              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-                curl ca-certificates build-essential \
-                gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+              apt-get update -qq
+              DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+                curl ca-certificates build-essential >/dev/null
               curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
-                | sh -s -- -y --profile minimal --default-toolchain stable --target "${TARGET}"
+                | sh -s -- -y --profile minimal --default-toolchain stable >/dev/null
               . "$HOME/.cargo/env"
-              export "${LINKER_ENV}=${LINKER}"
-              "${LINKER}" --version
-              cargo build --release --locked --target "${TARGET}"
+              rustc -vV
+              cargo build --release --locked
               chown -R "${HOST_UID}:${HOST_GID}" /work/target
             '
 
       - name: Confirm architecture identity (${{ matrix.label }})
         run: |
           set -euo pipefail
-          BIN="target/${{ matrix.target }}/release/${BIN_NAME}"
+          BIN="${{ matrix.binary_dir }}/${BIN_NAME}"
           INFO="$(file "$BIN")"
           echo "$INFO"
           if ! echo "$INFO" | grep -Eq "${{ matrix.file_pattern }}"; then
@@ -137,10 +135,25 @@ jobs:
             exit 1
           fi
 
+      - name: Confirm ARMv6 CPU attributes
+        if: matrix.native
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq binutils >/dev/null
+          ATTRS="$(readelf -A "${{ matrix.binary_dir }}/${BIN_NAME}")"
+          echo "$ATTRS" | grep -E 'Tag_CPU_name|Tag_CPU_arch:|Tag_FP_arch'
+          echo "$ATTRS" | grep -Eq 'Tag_CPU_arch: v6' || {
+            echo "::error::Binary is not ARMv6; it will crash on Raspberry Pi 1"; exit 1;
+          }
+          echo "$ATTRS" | grep -q 'Tag_FP_arch: VFPv2' || {
+            echo "::error::Binary does not use VFPv2; it will crash on Raspberry Pi 1"; exit 1;
+          }
+
       - name: Record and verify binary checksum
         run: |
           set -euo pipefail
-          cd "target/${{ matrix.target }}/release"
+          cd "${{ matrix.binary_dir }}"
           sha256sum "${BIN_NAME}" > SHA256SUMS
           sha256sum -c SHA256SUMS
           cat SHA256SUMS
@@ -152,7 +165,7 @@ jobs:
           STAGE="stage/${NAME}"
           mkdir -p "${STAGE}/templates"
 
-          cp "target/${{ matrix.target }}/release/${BIN_NAME}" "${STAGE}/${BIN_NAME}"
+          cp "${{ matrix.binary_dir }}/${BIN_NAME}" "${STAGE}/${BIN_NAME}"
           chmod +x "${STAGE}/${BIN_NAME}"
 
           for f in header.md 1.md 2.md 3.md 4.md 5.md 6.md 7.md todos_due_times.csv; do
@@ -174,7 +187,7 @@ jobs:
           # Release assets
           mkdir -p dist
           mv "${NAME}.tar.gz" dist/
-          cp "target/${{ matrix.target }}/release/SHA256SUMS" "dist/${NAME}.binary.sha256"
+          cp "${{ matrix.binary_dir }}/SHA256SUMS" "dist/${NAME}.binary.sha256"
           (cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
 
           echo "NAME=${NAME}" >> "$GITHUB_ENV"

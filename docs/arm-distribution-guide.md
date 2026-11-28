@@ -46,13 +46,12 @@ Before building, confirm each item below:
 |--------------|---------|--------------|
 | Rust toolchain | Runs the standard build tooling | `rustc --version` and `cargo --version` succeed |
 | `aarch64-unknown-linux-gnu` target | Produces the 64-bit ARM binary | Listed by `rustup target list --installed` |
-| `arm-unknown-linux-gnueabihf` target | Produces the 32-bit ARM binary against glibc 2.31 | Listed by `rustup target list --installed` |
+| ARMv6 Raspbian build environment | Produces the 32-bit ARM binary (ARMv6, VFPv2, glibc 2.31) | `balenalib/raspberry-pi-debian:bullseye` reports `armv6l` from `uname -m` |
 | `aarch64-linux-gnu-gcc` cross linker | Links the 64-bit ARM binary | `command -v aarch64-linux-gnu-gcc` returns a path |
-| `arm-linux-gnueabihf-gcc` cross linker | Links the 32-bit ARM binary | `command -v arm-linux-gnueabihf-gcc` returns a path |
 | `x86_64-unknown-linux-gnu` target | Produces the 64-bit x86 binary | Listed by `rustup target list --installed` |
 | Source checkout | Provides the code to build | A fresh checkout of the project repository pinned to a stated release version |
 
-The `arm-unknown-linux-gnueabihf` binary must be built in an environment that provides glibc 2.31 — the `.2.31` suffix in the archive name states that compatibility guarantee. The release workflow uses a Debian bullseye container for this target; do not claim the `.2.31` suffix for a binary built against a newer glibc.
+The `arm-unknown-linux-gnueabihf` binary must be **built natively** on ARMv6 with glibc 2.31. Cross-compiling with a Debian armhf toolchain produces ARMv7/VFPv3 code that crashes with a segmentation fault on Raspberry Pi 1 (ARMv6/VFPv2). The `.2.31` suffix states the glibc compatibility guarantee; do not claim it for a binary built against a newer glibc.
 
 No cross linker is required for `x86_64` when building on an x86_64 Linux host; the system linker is used. On a different host, install the appropriate x86_64 Linux cross linker and select it with the standard per-target linker setting.
 
@@ -83,35 +82,35 @@ Install any missing target with `rustup target add <target-name>` and install th
 
 The 64-bit path can be used on its own; it does not require the 32-bit build.
 
-### 3.3 Generate the `arm-unknown-linux-gnueabihf` binary (glibc 2.31)
+### 3.3 Generate the `arm-unknown-linux-gnueabihf` binary (ARMv6, glibc 2.31)
 
-This build must run in an environment with glibc 2.31. Debian bullseye provides it; the example below builds inside a container so the resulting archive can honestly carry the `.2.31` suffix:
+Build natively on ARMv6 with Raspbian bullseye (glibc 2.31). The release workflow uses this exact container; the same command works locally with Docker:
 
 ```sh
 export HOST_UID=$(id -u) HOST_GID=$(id -g)
 docker run --rm -e HOST_UID -e HOST_GID \
-  -v "$PWD:/work" -w /work debian:bullseye-slim bash -euo pipefail -c '
-  sed -i "s|deb.debian.org/debian-security|archive.debian.org/debian-security|g; s|security.debian.org/debian-security|archive.debian.org/debian-security|g" /etc/apt/sources.list
-  apt-get update -o Acquire::Check-Valid-Until=false
-  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    curl ca-certificates build-essential \
-    gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
-  curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
-    | sh -s -- -y --profile minimal --default-toolchain stable --target arm-unknown-linux-gnueabihf
-  . "$HOME/.cargo/env"
-  export CARGO_TARGET_ARM_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc
-  cargo build --release --locked --target arm-unknown-linux-gnueabihf
-  chown -R "${HOST_UID}:${HOST_GID}" /work/target
-'
+  -v "$PWD:/work" -w /work \
+  balenalib/raspberry-pi-debian:bullseye \
+  bash -euo pipefail -c '
+    apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+      curl ca-certificates build-essential >/dev/null
+    curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
+      | sh -s -- -y --profile minimal --default-toolchain stable >/dev/null
+    . "$HOME/.cargo/env"
+    rustc -vV
+    cargo build --release --locked
+    chown -R "${HOST_UID}:${HOST_GID}" /work/target
+  '
 ```
 
 Then:
 
-1. Read the binary from `target/arm-unknown-linux-gnueabihf/release/todos-cli`.
-2. Check its metadata as described in Section 7. It must identify a **32-bit ARM / EABI5** executable. Metadata that looks like an `arm64` binary means the wrong target or linker was used; do not package it.
+1. Read the binary from `target/release/todos-cli`.
+2. Check its metadata as described in Section 7. It must identify a **32-bit ARM / EABI5** executable **and** have `Tag_CPU_arch: v6` with `Tag_FP_arch: VFPv2`. An ARMv7/VFPv3 binary will crash on Raspberry Pi 1; do not package it.
 3. Record its checksum in a `SHA256SUMS` file beside the binary in its staging folder.
 
-This path is independent of the other two; a failure here does not invalidate them. The only differences are the target, the glibc environment, the linker variable, and the expected metadata.
+This path is independent of the other two; a failure here does not invalidate them. The only differences are the build environment, the output path and the expected metadata.
 
 ### 3.4 Generate the `x86_64` binary
 
@@ -205,7 +204,7 @@ file <path-to-binary>
 ```
 
 - For `arm64 (AArch64)`, expect output identifying a **64-bit ARM / AArch64** executable.
-- For `arm-unknown-linux-gnueabihf`, expect output identifying a **32-bit ARM / EABI5** executable.
+- For `arm-unknown-linux-gnueabihf`, expect output identifying a **32-bit ARM / EABI5** executable. Also check `readelf -A <binary>`: `Tag_CPU_arch: v6` and `Tag_FP_arch: VFPv2` are required for Raspberry Pi 1 compatibility. `Tag_CPU_arch: v7` or `VFPv3` means the binary will crash on ARMv6 hardware.
 - For `x86_64`, expect output identifying a **64-bit x86-64** executable.
 
 The metadata must agree with the label you intend to use. If the label and the binary's own metadata disagree, stop and request the correct binary from the maintainer. Label agreement alone is not proof of identity — always check both signals.
@@ -323,7 +322,8 @@ If a required template is absent, the completeness check in Section 6 catches it
 |-----------|-----------------|
 | Checksum does not match the published value | Stop, request a replacement from the maintainer, and package nothing |
 | Binary metadata disagrees with the intended architecture label | Stop and request the correct binary |
-| A `.2.31` archive was built against a newer glibc | Rebuild in the glibc 2.31 environment; do not publish the misleading suffix |
+| A `.2.31` binary reports `Tag_CPU_arch: v7` or `VFPv3` | Rebuild natively on ARMv6; an ARMv7 binary segfaults on Raspberry Pi 1 |
+| A `.2.31` archive was built against a newer glibc | Rebuild in the Raspbian bullseye environment; do not publish the misleading suffix |
 | A required template is missing | Fail the completeness check and repackage before handoff |
 | `TODOS_DEFAULT_PATH` is unset and no explicit path is supplied | Recipients can rely on the current directory; see Section 11 |
 | No target hardware available for testing | Use the metadata check in Section 7; runtime checks are optional |
