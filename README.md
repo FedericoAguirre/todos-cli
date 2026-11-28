@@ -94,15 +94,73 @@ Templates are stored in the `templates/` directory:
 - Add dependencies: `cargo add <crate>`
 - Release: `cargo build -r`
 
+## Linux deployments (ARM and x86_64)
+
+todos-cli is distributed for Linux on three targets: `arm64 (AArch64)`, `armv7 (32-bit ARM)`, and `x86_64`. The full distributor guide — prerequisites, local build commands, checksum verification, packaging and the completeness check — is in [docs/arm-distribution-guide.md](docs/arm-distribution-guide.md).
+
+### Generate the binaries locally
+
+1. Install the Rust targets and cross linkers:
+
+   | Target | Rust target | Linker environment variable |
+   |--------|-------------|-----------------------------|
+   | `arm64 (AArch64)` | `aarch64-unknown-linux-gnu` | `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc` |
+   | `armv7 (32-bit ARM)` | `armv7-unknown-linux-gnueabihf` | `CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc` |
+   | `x86_64` | `x86_64-unknown-linux-gnu` | None — the system linker is used on an x86_64 Linux host |
+
+   `rustup target add <target>` installs each target. The ARM cross linkers come from the system package manager (`gcc-aarch64-linux-gnu` and `gcc-arm-linux-gnueabihf` on Debian/Ubuntu). `x86_64` needs no cross linker when building natively.
+
+2. Build with the optimized release profile:
+
+   ```sh
+   CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+     cargo build --release --locked --target aarch64-unknown-linux-gnu
+
+   CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc \
+     cargo build --release --locked --target armv7-unknown-linux-gnueabihf
+
+   cargo build --release --locked --target x86_64-unknown-linux-gnu
+   ```
+
+   The binaries are written to `target/<rust-target>/release/todos-cli`.
+
+3. Verify each binary with `file` — expect **64-bit ARM / AArch64** for `arm64`, **32-bit ARM / EABI5** for `armv7`, and **64-bit x86-64** for `x86_64`. Record `SHA256SUMS` beside the binary, then stage the binary, the canonical `templates/` set, and the distribution guide inside `todos-cli-<version>-<arch>/` and create `todos-cli-<version>-<arch>.tar.gz`. The guide lists every required file in its completeness check.
+
+The three paths are independent: any target can be generated on its own.
+
+### Automated release workflow
+
+[`.github/workflows/release.yml`](.github/workflows/release.yml) performs the same packaging automatically:
+
+- **Trigger**: push a `v*` tag whose version matches `Cargo.toml` (for example `git tag v0.1.0 && git push origin v0.1.0`).
+- **Runner**: `ubuntu-22.04`, so the binaries link against an older glibc and run on more Linux distributions.
+- **Matrix**: `arm64`, `armv7`, and `x86_64` (`x86_64-unknown-linux-gnu`). All three targets are documented in the distribution guide; x86_64 requires no cross linker on the Ubuntu runner.
+- For each target the workflow installs the Rust target and cross linker, builds with `cargo build --release --locked --target <target>`, confirms the architecture with `file`, writes and verifies `SHA256SUMS`, and assembles `todos-cli-<version>-<arch>.tar.gz` containing the binary, all nine template files and `ARM-DISTRIBUTION-GUIDE.md`.
+- A pre-handoff completeness check verifies every required path in the archive. Artifacts are uploaded and then published to a GitHub Release together with a combined `SHA256SUMS` file.
+
+The workflow settings at the top of the file are `BIN_NAME`, `TEMPLATES_DIR` (`templates`) and `GUIDE_SRC` (`docs/arm-distribution-guide.md`); update them if those files move.
+
+Published assets per architecture:
+
+| Asset | Contents |
+|-------|----------|
+| `todos-cli-<version>-<arch>.tar.gz` | Binary, templates and distribution guide |
+| `todos-cli-<version>-<arch>.binary.sha256` | Checksum of the binary inside the archive |
+| `todos-cli-<version>-<arch>.tar.gz.sha256` | Checksum of the archive |
+
+Verify downloads against the `.sha256` files before unpacking.
+
 ## Project Structure
 
 - `src/main.rs`: CLI entry point (argument parsing, orchestration)
-- `src/lib.rs`: Core logic — `Todos` struct and `create_todos_file()`
+- `src/lib.rs`: Core logic — `Todos` struct, `create_todos_file()` and `create_ics_file()`
 - `src/calendar.rs`: ICS calendar generation (VTODO, VALARM, RFC 5545)
 - `src/parser.rs`: Markdown and CSV parsing
 - `templates/`: Markdown templates (`header.md`, `1.md`–`7.md`)
 - `templates/todos_due_times.csv`: Due time mapping (weekday + priority → hour + alarm)
 - `Cargo.toml`: Project manifest
+- `docs/arm-distribution-guide.md`: Distributor guide for the Linux release archives
+- `.github/workflows/release.yml`: Builds and publishes the release archives
 
 ## Templates explanation
 
