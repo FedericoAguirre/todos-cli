@@ -110,6 +110,8 @@ Then:
 2. Check its metadata as described in Section 7. It must identify a **32-bit ARM / EABI5** executable **and** have `Tag_CPU_arch: v6` with `Tag_FP_arch: VFPv2`. An ARMv7/VFPv3 binary will crash on Raspberry Pi 1; do not package it.
 3. Record its checksum in a `SHA256SUMS` file beside the binary in its staging folder.
 
+On an x86_64 Linux host without `arm/v6` binfmt support, the container may fail with `exec format error`; use `qemu-user-static` with the image rootfs (as the release workflow does) or build on an actual ARMv6 machine. Do not fall back to a Debian armhf cross-build: it produces the ARMv7 binary that segfaults on Raspberry Pi 1.
+
 This path is independent of the other two; a failure here does not invalidate them. The only differences are the build environment, the output path and the expected metadata.
 
 ### 3.4 Generate the `x86_64` binary

@@ -101,30 +101,40 @@ jobs:
         if: '!matrix.native'
         run: cargo build --release --locked --target ${{ matrix.target }}
 
-      - name: Build (release profile, native ARMv6)
+      - name: Build (release profile, native ARMv6 via qemu-user)
         if: matrix.native
         run: |
           set -euo pipefail
-          HOST_UID=$(id -u)
-          HOST_GID=$(id -g)
-          export HOST_UID HOST_GID
-          # The image is armv6l; runners only register arm/v7 binfmt, which
-          # executes ARMv6 code. rustc still detects armv6l and emits ARMv6.
-          docker run --rm --platform linux/arm/v7 \
-            -e HOST_UID -e HOST_GID \
-            -v "$PWD:/work" -w /work \
-            balenalib/raspberry-pi-debian:bullseye \
-            bash -euo pipefail -c '
-              apt-get update -qq
-              DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-                curl ca-certificates build-essential >/dev/null
-              curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
-                | sh -s -- -y --profile minimal --default-toolchain stable >/dev/null
-              . "$HOME/.cargo/env"
-              rustc -vV
-              cargo build --release --locked
-              chown -R "${HOST_UID}:${HOST_GID}" /work/target
-            '
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-user-static
+          # Extract the ARMv6 Raspbian rootfs without executing ARM binaries.
+          SYSROOT="$RUNNER_TEMP/raspbian"
+          mkdir -p "$SYSROOT"
+          docker create --name armv6-sys balenalib/raspberry-pi-debian:bullseye
+          docker cp armv6-sys:/. "$SYSROOT"
+          docker rm armv6-sys
+          sudo cp /usr/bin/qemu-arm-static "$SYSROOT/usr/bin/"
+          sudo cp /etc/resolv.conf "$SYSROOT/etc/resolv.conf"
+          sudo mkdir -p "$SYSROOT/work"
+          sudo cp -R "$PWD/." "$SYSROOT/work/"
+          sudo mount -t proc proc "$SYSROOT/proc"
+          sudo mount -t sysfs sysfs "$SYSROOT/sys"
+          sudo mount --bind /dev "$SYSROOT/dev"
+          sudo chroot "$SYSROOT" /usr/bin/qemu-arm-static /bin/bash -c '
+            set -e
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get -f install -y -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+              curl ca-certificates gcc libc6-dev binutils
+            curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --profile minimal --default-toolchain stable
+            . "$HOME/.cargo/env"
+            cd /work
+            rustc -vV
+            cargo build --release --locked
+          '
+          sudo chown -R "$(id -u):$(id -g)" "$SYSROOT/work/target"
+          cp -R "$SYSROOT/work/target" "$PWD/target"
 
       - name: Confirm architecture identity (${{ matrix.label }})
         run: |
