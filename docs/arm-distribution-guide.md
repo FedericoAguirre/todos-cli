@@ -88,7 +88,7 @@ Build natively on ARMv6 with Raspbian bullseye (glibc 2.31). The release workflo
 
 ```sh
 export HOST_UID=$(id -u) HOST_GID=$(id -g)
-docker run --rm -e HOST_UID -e HOST_GID \
+docker run --rm --platform linux/arm/v7 -e HOST_UID -e HOST_GID \
   -v "$PWD:/work" -w /work \
   balenalib/raspberry-pi-debian:bullseye \
   bash -euo pipefail -c '

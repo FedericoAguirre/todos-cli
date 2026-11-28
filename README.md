@@ -123,7 +123,7 @@ todos-cli is distributed for Linux on three targets: `arm64 (AArch64)`, `arm-unk
 
    ```sh
    export HOST_UID=$(id -u) HOST_GID=$(id -g)
-   docker run --rm -e HOST_UID -e HOST_GID \
+   docker run --rm --platform linux/arm/v7 -e HOST_UID -e HOST_GID \
      -v "$PWD:/work" -w /work \
      balenalib/raspberry-pi-debian:bullseye \
      bash -euo pipefail -c '

@@ -108,7 +108,9 @@ jobs:
           HOST_UID=$(id -u)
           HOST_GID=$(id -g)
           export HOST_UID HOST_GID
-          docker run --rm --platform linux/arm/v6 \
+          # The image is armv6l; runners only register arm/v7 binfmt, which
+          # executes ARMv6 code. rustc still detects armv6l and emits ARMv6.
+          docker run --rm --platform linux/arm/v7 \
             -e HOST_UID -e HOST_GID \
             -v "$PWD:/work" -w /work \
             balenalib/raspberry-pi-debian:bullseye \
