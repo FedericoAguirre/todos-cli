@@ -104,8 +104,11 @@ jobs:
           LINKER_ENV: ${{ matrix.linker_env }}
         run: |
           set -euo pipefail
+          HOST_UID=$(id -u)
+          HOST_GID=$(id -g)
+          export HOST_UID HOST_GID
           docker run --rm \
-            -e TARGET -e LINKER -e LINKER_ENV \
+            -e TARGET -e LINKER -e LINKER_ENV -e HOST_UID -e HOST_GID \
             -v "$PWD:/work" -w /work \
             "${{ matrix.container_image }}" \
             bash -euo pipefail -c '
@@ -120,6 +123,7 @@ jobs:
               export "${LINKER_ENV}=${LINKER}"
               "${LINKER}" --version
               cargo build --release --locked --target "${TARGET}"
+              chown -R "${HOST_UID}:${HOST_GID}" /work/target
             '
 
       - name: Confirm architecture identity (${{ matrix.label }})

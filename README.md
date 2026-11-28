@@ -122,7 +122,9 @@ todos-cli is distributed for Linux on three targets: `arm64 (AArch64)`, `arm-unk
    For the 32-bit ARM target, build inside a glibc 2.31 environment:
 
    ```sh
-   docker run --rm -v "$PWD:/work" -w /work debian:bullseye-slim bash -euo pipefail -c '
+   export HOST_UID=$(id -u) HOST_GID=$(id -g)
+   docker run --rm -e HOST_UID -e HOST_GID \
+     -v "$PWD:/work" -w /work debian:bullseye-slim bash -euo pipefail -c '
      sed -i "s|deb.debian.org/debian-security|archive.debian.org/debian-security|g; s|security.debian.org/debian-security|archive.debian.org/debian-security|g" /etc/apt/sources.list
      apt-get update -o Acquire::Check-Valid-Until=false
      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -133,6 +135,7 @@ todos-cli is distributed for Linux on three targets: `arm64 (AArch64)`, `arm-unk
      . "$HOME/.cargo/env"
      export CARGO_TARGET_ARM_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc
      cargo build --release --locked --target arm-unknown-linux-gnueabihf
+     chown -R "${HOST_UID}:${HOST_GID}" /work/target
    '
    ```
 

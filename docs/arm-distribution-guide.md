@@ -88,7 +88,9 @@ The 64-bit path can be used on its own; it does not require the 32-bit build.
 This build must run in an environment with glibc 2.31. Debian bullseye provides it; the example below builds inside a container so the resulting archive can honestly carry the `.2.31` suffix:
 
 ```sh
-docker run --rm -v "$PWD:/work" -w /work debian:bullseye-slim bash -euo pipefail -c '
+export HOST_UID=$(id -u) HOST_GID=$(id -g)
+docker run --rm -e HOST_UID -e HOST_GID \
+  -v "$PWD:/work" -w /work debian:bullseye-slim bash -euo pipefail -c '
   sed -i "s|deb.debian.org/debian-security|archive.debian.org/debian-security|g; s|security.debian.org/debian-security|archive.debian.org/debian-security|g" /etc/apt/sources.list
   apt-get update -o Acquire::Check-Valid-Until=false
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -99,6 +101,7 @@ docker run --rm -v "$PWD:/work" -w /work debian:bullseye-slim bash -euo pipefail
   . "$HOME/.cargo/env"
   export CARGO_TARGET_ARM_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc
   cargo build --release --locked --target arm-unknown-linux-gnueabihf
+  chown -R "${HOST_UID}:${HOST_GID}" /work/target
 '
 ```
 
