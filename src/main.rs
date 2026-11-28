@@ -1,9 +1,6 @@
 use clap::Parser;
-use std::fs;
-use std::path::PathBuf;
-use todos_cli::calendar::generate_ics;
-use todos_cli::parser::{CsvParser, MdParser};
-use todos_cli::{Todos, create_todos_file};
+use std::path::{Path, PathBuf};
+use todos_cli::{Todos, create_ics_file, create_todos_file};
 
 /// Command line arguments for todos-cli
 #[derive(Parser)]
@@ -20,6 +17,10 @@ struct Args {
     /// Output file path for the TODOS file
     #[arg(short = 'p', long)]
     path: Option<String>,
+
+    /// Generate the ICS calendar file (off by default; pass this flag to request it)
+    #[arg(long, action = clap::ArgAction::SetTrue, overrides_with = "generate_ics")]
+    generate_ics: bool,
 }
 
 fn main() {
@@ -40,24 +41,11 @@ fn main() {
         std::process::exit(1);
     }
 
-    let filename = format!("TODOS - {:04}{:02}.md", args.year, args.month);
-    let md_path = output_path.join(&filename);
-    if let Ok(md_content) = fs::read_to_string(&md_path) {
-        let items = MdParser::parse(&md_content);
-        let rules = fs::read_to_string("templates/todos_due_times.csv")
-            .map(|csv| CsvParser::parse(&csv))
-            .unwrap_or_else(|e| {
-                eprintln!("Warning: could not read CSV: {}, using defaults", e);
-                vec![]
-            });
-        let ics_name = format!("TODOS - {:04}{:02}", args.year, args.month);
-        let ics_content = generate_ics(&ics_name, &items, &rules);
-        let ics_filename = format!("TODOS - {:04}{:02}.ics", args.year, args.month);
-        let ics_path = output_path.join(&ics_filename);
-        if let Err(e) = fs::write(&ics_path, ics_content) {
-            eprintln!("Error creating ICS file: {}", e);
-        } else {
-            println!("Archivo ICS creado: {}", ics_path.display());
+    if args.generate_ics {
+        let rules_path = Path::new("templates/todos_due_times.csv");
+        if let Err(e) = create_ics_file(&todos, rules_path) {
+            eprintln!("Error creating ICS calendar: {}", e);
+            std::process::exit(1);
         }
     }
 }
@@ -107,5 +95,37 @@ mod tests {
     fn verify_args() {
         use clap::CommandFactory;
         Args::command().debug_assert();
+    }
+
+    #[test]
+    fn generate_ics_defaults_to_false() {
+        let args = vec!["test-bin", "-y", "2025", "-m", "5"];
+        let parsed = Args::parse_from(args);
+        assert!(!parsed.generate_ics, "calendar generation must be opt-in");
+    }
+
+    #[test]
+    fn parses_generate_ics_flag() {
+        let args = vec!["test-bin", "-y", "2025", "-m", "5", "--generate-ics"];
+        let parsed = Args::parse_from(args);
+        assert!(
+            parsed.generate_ics,
+            "flag should request calendar generation"
+        );
+    }
+
+    #[test]
+    fn repeated_generate_ics_flag_is_accepted() {
+        let args = vec![
+            "test-bin",
+            "-y",
+            "2025",
+            "-m",
+            "5",
+            "--generate-ics",
+            "--generate-ics",
+        ];
+        let parsed = Args::parse_from(args);
+        assert!(parsed.generate_ics, "repeated flag still means generate");
     }
 }

@@ -6,11 +6,12 @@ todos-cli is a Rust command-line tool to generate a monthly TODOs file compatibl
 
 ## Usage
 
-The CLI accepts three arguments:
+The CLI accepts three arguments and one optional flag:
 
 - `--year` or `-y`: Year for the TODOs file
 - `--month` or `-m`: Month for the TODOs file
 - `--path` or `-p`: Output file path for the generated files
+- `--generate-ics`: Optional flag; generate the ICS calendar file (off by default)
 
 **Note**: If the `--path` argument is omitted it is read from env variable `TODOS_DEFAULT_PATH`.
 
@@ -21,11 +22,14 @@ cargo run -- --year 2025 --month 9 --path ~/Documents/Mapas/TODOS
 cargo run -- --year 2025 --month 9
 cargo run -- -y 2025 -m 9 -p ~/Documents/Mapas/TODOS
 cargo run -- -y 2025 -m 9
+cargo run -- -y 2025 -m 9 --generate-ics   # also writes the ICS calendar
 ```
 
 ### Todos Calendar
 
-Since v0.2.0, the CLI also generates an **ICS calendar file** (`TODOS - YYYYMM.ics`) alongside the markdown file. The ICS file follows the [RFC 5545](https://tools.ietf.org/html/rfc5545) iCalendar standard and can be imported into **Google Calendar**, **Apple Calendar**, **Outlook**, **Android**, or any app that supports the `.ics` format.
+When `--generate-ics` is passed, the CLI also generates an **ICS calendar file** (`TODOS - YYYYMM.ics`) alongside the markdown file. The ICS file follows the [RFC 5545](https://tools.ietf.org/html/rfc5545) iCalendar standard and can be imported into **Google Calendar**, **Apple Calendar**, **Outlook**, **Android**, or any app that supports the `.ics` format.
+
+**Behavior change**: earlier releases generated the calendar automatically on every run. It is now opt-in — scripts that need a calendar must add `--generate-ics`. Without the flag, only the markdown file is created, and any existing calendar file is left untouched.
 
 Each todo item from the markdown file becomes a **VEVENT** component (calendar event) with:
 
@@ -38,7 +42,7 @@ Each todo item from the markdown file becomes a **VEVENT** component (calendar e
 
 **Why VEVENT?** Earlier versions used `VTODO` (task) components. However, macOS Removed native VTODO import from Reminders.app starting in Monterey (2021), causing Calendar.app to reject the file with "No valid events found." Switching to `VEVENT` fixed cross-platform compatibility — it works on macOS Calendar, iOS, Android, Google Calendar, and Outlook alike.
 
-**Event scheduling logic**: The CLI reads `templates/todos_due_times.csv` to map each weekday + priority combination to a specific start hour and alarm offset. If a match is found, `DTSTART` is set to `md.date + csv.hour`, `DTEND` to 1 hour later, and a `VALARM` triggers `csv.minutes` minutes before start. If no match exists, `DTSTART` defaults to 09:00.
+**Event scheduling logic**: When calendar generation is requested, the CLI reads `templates/todos_due_times.csv` to map each weekday + priority combination to a specific start hour and alarm offset. If a match is found, `DTSTART` is set to `md.date + csv.hour`, `DTEND` to 1 hour later, and a `VALARM` triggers `csv.minutes` minutes before start. If no match exists, `DTSTART` defaults to 09:00.
 
 Example mapping (from `templates/todos_due_times.csv`):
 
@@ -51,7 +55,7 @@ Lunes,2,16:00,30
 
 The CSV uses Spanish weekday names (Lunes, Martes, ..., Domingo) matching the markdown output.
 
-The ICS file is generated automatically — no extra CLI flags needed. Both `TODOS - YYYYMM.md` and `TODOS - YYYYMM.ics` are written to the same output directory.
+The ICS file is generated only when `--generate-ics` is passed. Both `TODOS - YYYYMM.md` and `TODOS - YYYYMM.ics` are then written to the same output directory. If the calendar cannot be generated (for example, the scheduling file is missing), the CLI reports an error on stderr, exits with a non-zero status, keeps the markdown file, and leaves no partial calendar file.
 
 ### ENV Setting
 
