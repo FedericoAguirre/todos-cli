@@ -108,7 +108,7 @@ jobs:
           HOST_UID=$(id -u)
           HOST_GID=$(id -g)
           export HOST_UID HOST_GID
-          docker run --rm \
+          docker run --rm --platform linux/arm/v6 \
             -e HOST_UID -e HOST_GID \
             -v "$PWD:/work" -w /work \
             balenalib/raspberry-pi-debian:bullseye \
