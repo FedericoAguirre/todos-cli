@@ -94,9 +94,9 @@ Templates are stored in the `templates/` directory:
 - Add dependencies: `cargo add <crate>`
 - Release: `cargo build -r`
 
-## Linux deployments (ARM and x86_64)
+## Deployments (macOS ARM64 and Linux)
 
-todos-cli is distributed for Linux on three targets: `arm64 (AArch64)`, `arm-unknown-linux-gnueabihf` (native ARMv6 build, archive suffix `.2.31` for glibc 2.31), and `x86_64`. The full distributor guide — prerequisites, local build commands, checksum verification, packaging and the completeness check — is in [docs/arm-distribution-guide.md](docs/arm-distribution-guide.md).
+todos-cli is distributed for macOS on `arm64` (Apple Silicon, macOS 14+) and for Linux on `arm-unknown-linux-gnueabihf` (native ARMv6 build, archive suffix `.2.31` for glibc 2.31) and `x86_64`. The `arm64` archive is a macOS binary and will not run on Linux. The full distributor guide — prerequisites, local build commands, checksum verification, packaging and the completeness check — is in [docs/arm-distribution-guide.md](docs/arm-distribution-guide.md).
 
 ### Generate the binaries locally
 
@@ -104,17 +104,16 @@ todos-cli is distributed for Linux on three targets: `arm64 (AArch64)`, `arm-unk
 
    | Target | Rust target | Linker environment variable |
    |--------|-------------|-----------------------------|
-   | `arm64 (AArch64)` | `aarch64-unknown-linux-gnu` | `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc` |
+   | `arm64 (Apple Silicon, macOS 14+)` | `aarch64-apple-darwin` | None — built natively on macOS 14+ |
    | `arm-unknown-linux-gnueabihf` (ARMv6, glibc 2.31) | Native build in `balenalib/raspberry-pi-debian:bullseye` | None — built on ARMv6 |
    | `x86_64` | `x86_64-unknown-linux-gnu` | None — the system linker is used on an x86_64 Linux host |
 
-   `rustup target add <target>` installs the `arm64` and `x86_64` targets; the `arm64` cross linker comes from the system package manager (`gcc-aarch64-linux-gnu`). The 32-bit ARM binary must be built **natively** on ARMv6 with Raspbian bullseye (glibc 2.31) — cross-compiling with Debian armhf yields ARMv7/VFPv3 code that segfaults on Raspberry Pi 1. See the container command below and the distribution guide.
+   `rustup target add <target>` installs the Rust targets. Build the `arm64` binary on macOS 14+ with `MACOSX_DEPLOYMENT_TARGET=14.0` so it runs on M3 and newer Apple Silicon; no cross linker is needed. The 32-bit ARM binary must be built **natively** on ARMv6 with Raspbian bullseye (glibc 2.31) — cross-compiling with Debian armhf yields ARMv7/VFPv3 code that segfaults on Raspberry Pi 1. See the container command below and the distribution guide.
 
 2. Build with the optimized release profile:
 
    ```sh
-   CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
-     cargo build --release --locked --target aarch64-unknown-linux-gnu
+   MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release --locked --target aarch64-apple-darwin
 
    cargo build --release --locked --target x86_64-unknown-linux-gnu
    ```
@@ -140,7 +139,7 @@ todos-cli is distributed for Linux on three targets: `arm64 (AArch64)`, `arm-unk
 
    The ARM64 and x86_64 binaries are written to `target/<rust-target>/release/todos-cli`; the ARMv6 binary is written to `target/release/todos-cli`.
 
-3. Verify each binary with `file` — expect **64-bit ARM / AArch64** for `arm64`, **32-bit ARM / EABI5** for `arm-unknown-linux-gnueabihf`, and **64-bit x86-64** for `x86_64`. For the 32-bit binary also run `readelf -A` and require `Tag_CPU_arch: v6` with `Tag_FP_arch: VFPv2`; ARMv7/VFPv3 binaries segfault on Raspberry Pi 1. Record `SHA256SUMS` beside the binary, then stage the binary, the canonical `templates/` set, and the distribution guide inside `todos-cli-<version>-<arch>/` and create `todos-cli-<version>-<arch>.tar.gz`. For the 32-bit target, `<arch>` is `arm-unknown-linux-gnueabihf.2.31`. The guide lists every required file in its completeness check.
+3. Verify each binary with `file` — expect **Mach-O 64-bit executable arm64** for `arm64`, **32-bit ARM / EABI5** for `arm-unknown-linux-gnueabihf`, and **64-bit x86-64** for `x86_64`. For the 32-bit binary also run `readelf -A` and require `Tag_CPU_arch: v6` with `Tag_FP_arch: VFPv2`; ARMv7/VFPv3 binaries segfault on Raspberry Pi 1. Record `SHA256SUMS` beside the binary, then stage the binary, the canonical `templates/` set, and the distribution guide inside `todos-cli-<version>-<arch>/` and create `todos-cli-<version>-<arch>.tar.gz`. For the 32-bit target, `<arch>` is `arm-unknown-linux-gnueabihf.2.31`. The guide lists every required file in its completeness check.
 
 The three paths are independent: any target can be generated on its own.
 
@@ -149,8 +148,8 @@ The three paths are independent: any target can be generated on its own.
 [`.github/workflows/release.yml`](.github/workflows/release.yml) performs the same packaging automatically:
 
 - **Trigger**: push a `v*` tag whose version matches `Cargo.toml` (for example `git tag v0.1.0 && git push origin v0.1.0`).
-- **Runner**: `ubuntu-22.04`, with the 32-bit ARM job building natively inside a `balenalib/raspberry-pi-debian:bullseye` container (ARMv6, glibc 2.31).
-- **Matrix**: `arm64`, `arm-unknown-linux-gnueabihf` (archive suffix `arm-unknown-linux-gnueabihf.2.31`), and `x86_64` (`x86_64-unknown-linux-gnu`). All three targets are documented in the distribution guide.
+- **Runners**: `macos-14` for `arm64` (Apple Silicon, deployment target 14.0); `ubuntu-22.04` for `x86_64` and for the 32-bit ARM job, which builds natively inside a Raspbian bullseye rootfs through `qemu-user-static` (ARMv6, glibc 2.31).
+- **Matrix**: `arm64` (`aarch64-apple-darwin`), `arm-unknown-linux-gnueabihf` (archive suffix `arm-unknown-linux-gnueabihf.2.31`), and `x86_64` (`x86_64-unknown-linux-gnu`). All three targets are documented in the distribution guide.
 - For each target the workflow builds with the release profile, confirms the architecture with `file` (plus `readelf -A` CPU-attribute checks for the ARMv6 target), writes and verifies `SHA256SUMS`, and assembles `todos-cli-<version>-<arch>.tar.gz` containing the binary, all nine template files and `ARM-DISTRIBUTION-GUIDE.md`.
 - A pre-handoff completeness check verifies every required path in the archive. Artifacts are uploaded and then published to a GitHub Release together with a combined `SHA256SUMS` file.
 

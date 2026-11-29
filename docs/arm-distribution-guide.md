@@ -4,7 +4,7 @@
 
 **Audience**: Software distributors who need to hand off ready-to-run todos-cli copies for ARM devices.
 
-**Scope**: Produce distribution archives for Linux on `arm64 (AArch64)`, `arm-unknown-linux-gnueabihf`, and `x86_64`, from binaries supplied by the project maintainer or generated locally as described in Section 3.
+**Scope**: Produce distribution archives for macOS on `arm64` (Apple Silicon, macOS 14+) and for Linux on `arm-unknown-linux-gnueabihf` and `x86_64`, from binaries supplied by the project maintainer or generated locally as described in Section 3.
 
 **What you will produce**: One compressed archive per target, each containing the runnable copy, the canonical template set, and this guide.
 
@@ -16,11 +16,11 @@ Use these labels everywhere — in archive names, folder names, and any handoff 
 
 | Target | Canonical label | Archive suffix |
 |--------|-----------------|----------------|
-| 64-bit ARM | `arm64 (AArch64)` | `arm64` |
-| 32-bit ARM | `arm-unknown-linux-gnueabihf` | `arm-unknown-linux-gnueabihf.2.31` |
-| 64-bit x86 | `x86_64` | `x86_64` |
+| Apple Silicon (macOS 14+) | `arm64 (Apple Silicon, macOS 14+)` | `arm64` |
+| 32-bit ARM Linux | `arm-unknown-linux-gnueabihf` | `arm-unknown-linux-gnueabihf.2.31` |
+| 64-bit x86 Linux | `x86_64` | `x86_64` |
 
-Only these three Linux targets are supported. Other operating systems, other 32-bit ARM revisions, and other x86 variants are **not** covered by this guide; do not describe a package as supported if it targets anything else.
+Only these three targets are supported. Other operating systems, other 32-bit ARM revisions, and other x86 variants are **not** covered by this guide; do not describe a package as supported if it targets anything else. The `arm64` archive is a macOS binary and will not run on Linux.
 
 ## 2. Prerequisites
 
@@ -45,9 +45,8 @@ Before building, confirm each item below:
 | Prerequisite | Purpose | Verification |
 |--------------|---------|--------------|
 | Rust toolchain | Runs the standard build tooling | `rustc --version` and `cargo --version` succeed |
-| `aarch64-unknown-linux-gnu` target | Produces the 64-bit ARM binary | Listed by `rustup target list --installed` |
+| `aarch64-apple-darwin` target | Produces the macOS Apple Silicon binary | Listed by `rustup target list --installed` |
 | ARMv6 Raspbian build environment | Produces the 32-bit ARM binary (ARMv6, VFPv2, glibc 2.31) | `balenalib/raspberry-pi-debian:bullseye` reports `armv6l` from `uname -m` |
-| `aarch64-linux-gnu-gcc` cross linker | Links the 64-bit ARM binary | `command -v aarch64-linux-gnu-gcc` returns a path |
 | `x86_64-unknown-linux-gnu` target | Produces the 64-bit x86 binary | Listed by `rustup target list --installed` |
 | Source checkout | Provides the code to build | A fresh checkout of the project repository pinned to a stated release version |
 
@@ -55,32 +54,31 @@ The `arm-unknown-linux-gnueabihf` binary must be **built natively** on ARMv6 wit
 
 No cross linker is required for `x86_64` when building on an x86_64 Linux host; the system linker is used. On a different host, install the appropriate x86_64 Linux cross linker and select it with the standard per-target linker setting.
 
-Install any missing target with `rustup target add <target-name>` and install the missing cross linkers through your system package manager, then re-run the verification before building.
+Install any missing target with `rustup target add <target-name>`, then re-run the verification before building. Build the `arm64` binary on macOS 14 or newer and set the deployment target to 14.0 so the result runs on M3 and newer Apple Silicon. No cross linker is needed for `arm64` or `x86_64` when building on their native hosts.
 
-### 3.2 Generate the `arm64 (AArch64)` binary
+### 3.2 Generate the `arm64 (Apple Silicon, macOS 14+)` binary
 
-1. From the pinned source checkout, select the 64-bit cross linker for this build:
+1. From the pinned source checkout on a macOS 14+ host, set the minimum OS version:
 
    ```sh
-   export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+   export MACOSX_DEPLOYMENT_TARGET=14.0
    ```
 
 2. Build with the optimized release profile:
 
    ```sh
-   cargo build --release --target aarch64-unknown-linux-gnu
+   cargo build --release --target aarch64-apple-darwin
    ```
 
-3. Read the binary from `target/aarch64-unknown-linux-gnu/release/todos-cli`.
-4. Check its metadata as described in Section 7. It must identify a **64-bit ARM / AArch64** executable. If it does not, do not package it — rebuild with the correct target and linker.
+3. Read the binary from `target/aarch64-apple-darwin/release/todos-cli`.
+4. Check its metadata as described in Section 7. It must identify a **Mach-O 64-bit arm64** executable. An ELF AArch64 binary is a Linux build and will not run on macOS; do not package it.
 5. Record its checksum beside it in the staging folder:
 
    ```sh
-   shasum -a 256 <generated-binary> > SHA256SUMS    # macOS
-   sha256sum <generated-binary> > SHA256SUMS        # Linux
+   shasum -a 256 <generated-binary> > SHA256SUMS
    ```
 
-The 64-bit path can be used on its own; it does not require the 32-bit build.
+The 64-bit path can be used on its own; it does not require the 32-bit build. The resulting binary runs on Apple Silicon Macs with macOS 14 or newer, not on Linux ARM devices.
 
 ### 3.3 Generate the `arm-unknown-linux-gnueabihf` binary (ARMv6, glibc 2.31)
 
@@ -205,19 +203,19 @@ You do not need a device for the target architecture to check what a binary targ
 file <path-to-binary>
 ```
 
-- For `arm64 (AArch64)`, expect output identifying a **64-bit ARM / AArch64** executable.
+- For `arm64 (Apple Silicon, macOS 14+)`, expect output identifying a **Mach-O 64-bit executable arm64**. An ELF AArch64 binary is a Linux build and will not run on macOS.
 - For `arm-unknown-linux-gnueabihf`, expect output identifying a **32-bit ARM / EABI5** executable. Also check `readelf -A <binary>`: `Tag_CPU_arch: v6` and `Tag_FP_arch: VFPv2` are required for Raspberry Pi 1 compatibility. `Tag_CPU_arch: v7` or `VFPv3` means the binary will crash on ARMv6 hardware.
 - For `x86_64`, expect output identifying a **64-bit x86-64** executable.
 
 The metadata must agree with the label you intend to use. If the label and the binary's own metadata disagree, stop and request the correct binary from the maintainer. Label agreement alone is not proof of identity — always check both signals.
 
-## 8. Produce the `arm64 (AArch64)` distribution
+## 8. Produce the `arm64 (Apple Silicon, macOS 14+)` distribution
 
 Follow these steps in order, substituting your actual version and paths:
 
 1. Obtain the `arm64` prebuilt binary and its published SHA-256 value from the maintainer.
 2. Verify the checksum as shown in Section 5. If it does not match, stop and request a replacement.
-3. Confirm the binary metadata matches `arm64 (AArch64)` as shown in Section 7.
+3. Confirm the binary metadata matches `arm64 (Apple Silicon, macOS 14+)` as shown in Section 7.
 4. Create a staging folder named `todos-cli-<version>-arm64/`.
 5. Place the binary in it as `todos-cli`, the canonical templates in `templates/`, and a copy of this guide as `ARM-DISTRIBUTION-GUIDE.md`.
 6. Create the archive from the staging folder's parent:
@@ -332,5 +330,5 @@ If a required template is absent, the completeness check in Section 6 catches it
 
 ## 14. Self-containment and support boundary
 
-This document is self-contained: you do not need any other project documentation to produce or validate any distribution. It covers exactly three supported Linux targets — `arm64 (AArch64)`, `arm-unknown-linux-gnueabihf`, and `x86_64` — and no others. All three archives must produce equivalent output for the same year and month. Anything outside this boundary is unsupported and must not be described as covered by this guide.
+This document is self-contained: you do not need any other project documentation to produce or validate any distribution. It covers exactly three supported targets — `arm64 (Apple Silicon, macOS 14+)` on macOS, and `arm-unknown-linux-gnueabihf` and `x86_64` on Linux — and no others. All three archives must produce equivalent output for the same year and month. Anything outside this boundary is unsupported and must not be described as covered by this guide.
 

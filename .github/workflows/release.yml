@@ -2,7 +2,7 @@ name: Release
 
 # Publishes todos-cli distribution archives to a GitHub Release when a version
 # tag (e.g. v0.2.0) is pushed. Follows docs/arm-distribution-guide.md:
-#   - arm64 (AArch64)                       -> aarch64-unknown-linux-gnu
+#   - arm64 (Apple Silicon, macOS 14+)      -> aarch64-apple-darwin on macos-14
 #   - arm-unknown-linux-gnueabihf (.2.31)   -> native ARMv6 build in Raspbian bullseye (glibc 2.31)
 #   - x86_64                                -> x86_64-unknown-linux-gnu
 
@@ -17,12 +17,13 @@ env:
   TEMPLATES_DIR: templates
   GUIDE_SRC: docs/arm-distribution-guide.md
   CARGO_TERM_COLOR: always
+  # M3 requires macOS 14 (Sonoma) or newer.
+  MACOSX_DEPLOYMENT_TARGET: "14.0"
 
 jobs:
   build:
     name: Package ${{ matrix.arch }}
-    # Older Ubuntu = older glibc, so binaries run on more distributions.
-    runs-on: ubuntu-22.04
+    runs-on: ${{ matrix.runs_on }}
     permissions:
       contents: read
     strategy:
@@ -30,19 +31,23 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            label: "arm64 (AArch64)"
-            target: aarch64-unknown-linux-gnu
-            linker_pkg: gcc-aarch64-linux-gnu
-            linker: aarch64-linux-gnu-gcc
-            linker_env: CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER
-            file_pattern: "64-bit.*ARM aarch64"
+            label: "arm64 (Apple Silicon, macOS 14+)"
+            runs_on: macos-14
+            target: aarch64-apple-darwin
+            linker_pkg: ""
+            linker: ""
+            linker_env: ""
+            file_pattern: "Mach-O 64-bit.*arm64"
+            hash_cmd: shasum -a 256
             artifact_key: arm64
-            binary_dir: target/aarch64-unknown-linux-gnu/release
+            binary_dir: target/aarch64-apple-darwin/release
             native: false
           - arch: arm-unknown-linux-gnueabihf.2.31
             # Built natively for ARMv6: cross-compiling with Debian armhf produces
             # ARMv7/VFPv3 code that crashes on Raspberry Pi 1 (ARMv6/VFPv2).
             label: "arm-unknown-linux-gnueabihf (ARMv6, glibc 2.31)"
+            runs_on: ubuntu-22.04
+            hash_cmd: sha256sum
             target: ""
             linker_pkg: ""
             linker: ""
@@ -53,6 +58,8 @@ jobs:
             native: true
           - arch: x86_64
             label: "x86_64"
+            runs_on: ubuntu-22.04
+            hash_cmd: sha256sum
             target: x86_64-unknown-linux-gnu
             linker_pkg: ""
             linker: ""
@@ -166,8 +173,8 @@ jobs:
         run: |
           set -euo pipefail
           cd "${{ matrix.binary_dir }}"
-          sha256sum "${BIN_NAME}" > SHA256SUMS
-          sha256sum -c SHA256SUMS
+          ${{ matrix.hash_cmd }} "${BIN_NAME}" > SHA256SUMS
+          ${{ matrix.hash_cmd }} -c SHA256SUMS
           cat SHA256SUMS
 
       - name: Stage and archive
@@ -200,7 +207,7 @@ jobs:
           mkdir -p dist
           mv "${NAME}.tar.gz" dist/
           cp "${{ matrix.binary_dir }}/SHA256SUMS" "dist/${NAME}.binary.sha256"
-          (cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
+          (cd dist && ${{ matrix.hash_cmd }} "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
 
           echo "NAME=${NAME}" >> "$GITHUB_ENV"
 
