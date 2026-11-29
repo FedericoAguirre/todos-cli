@@ -32,7 +32,8 @@ jobs:
         include:
           - arch: arm64
             label: "arm64 (Apple Silicon, macOS 14+)"
-            runs_on: macos-14
+            # Intel macOS runners cross-compile to aarch64-apple-darwin with the Xcode SDK.
+            runs_on: macos-13
             target: aarch64-apple-darwin
             linker_pkg: ""
             linker: ""
@@ -136,9 +137,14 @@ jobs:
             curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
               | sh -s -- -y --profile minimal --default-toolchain stable
             . "$HOME/.cargo/env"
+            # qemu reports an armv7 host; pin the ARMv6 target explicitly so the
+            # binary runs on Raspberry Pi 1 instead of being ARMv7/VFPv3.
+            rustup target add arm-unknown-linux-gnueabihf
             cd /work
             rustc -vV
-            cargo build --release --locked
+            cargo build --release --locked --target arm-unknown-linux-gnueabihf
+            mkdir -p target/release
+            cp target/arm-unknown-linux-gnueabihf/release/todos-cli target/release/todos-cli
           '
           sudo chown -R "$(id -u):$(id -g)" "$SYSROOT/work/target"
           cp -R "$SYSROOT/work/target" "$PWD/target"

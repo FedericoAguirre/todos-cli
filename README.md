@@ -148,7 +148,7 @@ The three paths are independent: any target can be generated on its own.
 [`.github/workflows/release.yml`](.github/workflows/release.yml) performs the same packaging automatically:
 
 - **Trigger**: push a `v*` tag whose version matches `Cargo.toml` (for example `git tag v0.1.0 && git push origin v0.1.0`).
-- **Runners**: `macos-14` for `arm64` (Apple Silicon, deployment target 14.0); `ubuntu-22.04` for `x86_64` and for the 32-bit ARM job, which builds natively inside a Raspbian bullseye rootfs through `qemu-user-static` (ARMv6, glibc 2.31).
+- **Runners**: `macos-13` for `arm64` (cross-compiles to `aarch64-apple-darwin` with deployment target 14.0); `ubuntu-22.04` for `x86_64` and for the 32-bit ARM job, which builds inside a Raspbian bullseye rootfs through `qemu-user-static` with the `arm-unknown-linux-gnueabihf` target pinned to ARMv6/glibc 2.31.
 - **Matrix**: `arm64` (`aarch64-apple-darwin`), `arm-unknown-linux-gnueabihf` (archive suffix `arm-unknown-linux-gnueabihf.2.31`), and `x86_64` (`x86_64-unknown-linux-gnu`). All three targets are documented in the distribution guide.
 - For each target the workflow builds with the release profile, confirms the architecture with `file` (plus `readelf -A` CPU-attribute checks for the ARMv6 target), writes and verifies `SHA256SUMS`, and assembles `todos-cli-<version>-<arch>.tar.gz` containing the binary, all nine template files and `ARM-DISTRIBUTION-GUIDE.md`.
 - A pre-handoff completeness check verifies every required path in the archive. Artifacts are uploaded and then published to a GitHub Release together with a combined `SHA256SUMS` file.
