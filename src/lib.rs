@@ -29,17 +29,94 @@ const EMBEDDED_TEMPLATES: &[(&str, &str)] = &[
 /// Scheduling rules embedded into the binary; see `EMBEDDED_TEMPLATES`.
 pub const EMBEDDED_DUE_TIMES_CSV: &str = include_str!("../templates/todos_due_times.csv");
 
-fn disk_templates_dir() -> Option<PathBuf> {
+/// Expand a leading `~/` (or a bare `~`) against `home`. Other values are
+/// returned verbatim; relative paths stay relative to the working directory.
+pub fn expand_home(value: &str, home: Option<&Path>) -> PathBuf {
+    if value == "~" {
+        if let Some(home) = home {
+            return home.to_path_buf();
+        }
+    }
+    if let Some(rest) = value.strip_prefix("~/") {
+        if let Some(home) = home {
+            return home.join(rest);
+        }
+    }
+    PathBuf::from(value)
+}
+
+/// Paths resolved from the CLI argument and environment (feature 002).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedPaths {
+    /// Directory the Markdown (and ICS) files are written to.
+    pub output_dir: PathBuf,
+    /// `$TODOS_CLI_PATH/templates` override candidate (feature 002
+    /// decision A), derived from the variable or the `$HOME/.todos_cli`
+    /// default, independent of `--path` and of the legacy fallback.
+    pub templates_override_dir: Option<PathBuf>,
+    /// True when the deprecated `TODOS_DEFAULT_PATH` supplied the output.
+    pub used_legacy_env: bool,
+}
+
+fn non_empty(value: Option<&str>) -> Option<&str> {
+    value.filter(|v| !v.trim().is_empty())
+}
+
+/// Resolve output and template-override paths.
+///
+/// Output precedence: `--path` > `TODOS_CLI_PATH` > `TODOS_DEFAULT_PATH`
+/// (deprecated fallback) > `$HOME/.todos_cli`.
+pub fn resolve_paths(
+    cli_path: Option<&str>,
+    todos_cli_path: Option<&str>,
+    legacy_path: Option<&str>,
+    home: Option<&Path>,
+) -> Result<ResolvedPaths, String> {
+    let templates_override_dir = match non_empty(todos_cli_path) {
+        Some(value) => Some(expand_home(value, home).join("templates")),
+        None => home.map(|h| h.join(".todos_cli").join("templates")),
+    };
+
+    let (output_dir, used_legacy_env) = if let Some(value) = non_empty(cli_path) {
+        (expand_home(value, home), false)
+    } else if let Some(value) = non_empty(todos_cli_path) {
+        (expand_home(value, home), false)
+    } else if let Some(value) = non_empty(legacy_path) {
+        (expand_home(value, home), true)
+    } else if let Some(home) = home {
+        (home.join(".todos_cli"), false)
+    } else {
+        return Err(
+            "cannot determine the output directory: set TODOS_CLI_PATH, pass --path, or set HOME"
+                .to_string(),
+        );
+    };
+
+    Ok(ResolvedPaths {
+        output_dir,
+        templates_override_dir,
+        used_legacy_env,
+    })
+}
+
+fn disk_templates_dir(extra: Option<&Path>) -> Option<PathBuf> {
+    // First present folder wins; a present-but-incomplete folder is an
+    // error downstream, never a reason to fall through to the next source.
     let cwd = PathBuf::from("templates");
-    if cwd.join("header.md").is_file() {
+    if cwd.is_dir() {
         return Some(cwd);
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let candidate = dir.join("templates");
-            if candidate.join("header.md").is_file() {
+            if candidate.is_dir() {
                 return Some(candidate);
             }
+        }
+    }
+    if let Some(candidate) = extra {
+        if candidate.is_dir() {
+            return Some(candidate.to_path_buf());
         }
     }
     None
@@ -55,12 +132,18 @@ fn disk_templates_dir() -> Option<PathBuf> {
 /// The embedded rules are only used when there is no `templates/` folder
 /// at all, i.e. the binary was deployed on its own.
 pub fn disk_due_times_path() -> Option<PathBuf> {
-    disk_templates_dir().map(|dir| dir.join("todos_due_times.csv"))
+    disk_due_times_path_with(None)
 }
 
-fn load_tera() -> Result<Tera, Box<dyn std::error::Error>> {
+/// Like `disk_due_times_path`, with the `$TODOS_CLI_PATH/templates`
+/// override candidate checked after the cwd/executable-adjacent folders.
+pub fn disk_due_times_path_with(extra: Option<&Path>) -> Option<PathBuf> {
+    disk_templates_dir(extra).map(|dir| dir.join("todos_due_times.csv"))
+}
+
+fn load_tera(extra: Option<&Path>) -> Result<Tera, Box<dyn std::error::Error>> {
     let mut tera = Tera::default();
-    match disk_templates_dir() {
+    match disk_templates_dir(extra) {
         Some(dir) => {
             tera.add_template_files(
                 EMBEDDED_TEMPLATES
@@ -76,15 +159,26 @@ fn load_tera() -> Result<Tera, Box<dyn std::error::Error>> {
 }
 
 pub struct Todos {
-    // Add fields as needed, e.g. year, month, days, etc.
     pub year: i32,
     pub month: u32,
     pub path: PathBuf,
+    /// `$TODOS_CLI_PATH/templates` override candidate, if any.
+    pub templates_override_dir: Option<PathBuf>,
 }
 
 impl Todos {
     pub fn new(year: i32, month: u32, path: PathBuf) -> Self {
-        Self { year, month, path }
+        Self {
+            year,
+            month,
+            path,
+            templates_override_dir: None,
+        }
+    }
+
+    pub fn with_templates_override_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.templates_override_dir = dir;
+        self
     }
     pub fn get_days(&self) -> Vec<chrono::NaiveDate> {
         let days_in_month = match self.month {
@@ -113,7 +207,7 @@ pub fn create_todos_file(todos: &Todos) -> Result<(), Box<dyn std::error::Error>
 
     let output_path = todos.path.clone().join(&filename);
 
-    let tera = load_tera()?;
+    let tera = load_tera(todos.templates_override_dir.as_deref())?;
 
     let mut context = Context::new();
     let yyyymm = format!("{:04}{:02}", todos.year, todos.month);
@@ -180,6 +274,37 @@ fn create_ics_file_from_csv(todos: &Todos, csv: &str) -> Result<(), Box<dyn std:
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn resolve_paths_precedence_and_default() {
+        let home = Path::new("/home/tester");
+        let r = resolve_paths(Some("/cli"), Some("/env"), Some("/legacy"), Some(home)).unwrap();
+        assert_eq!(r.output_dir, PathBuf::from("/cli"));
+        assert!(!r.used_legacy_env);
+        assert_eq!(
+            r.templates_override_dir,
+            Some(PathBuf::from("/env/templates"))
+        );
+
+        let r = resolve_paths(None, Some("~/todos"), Some("/legacy"), Some(home)).unwrap();
+        assert_eq!(r.output_dir, PathBuf::from("/home/tester/todos"));
+
+        let r = resolve_paths(None, None, Some("/legacy"), Some(home)).unwrap();
+        assert_eq!(r.output_dir, PathBuf::from("/legacy"));
+        assert!(r.used_legacy_env);
+        assert_eq!(
+            r.templates_override_dir,
+            Some(PathBuf::from("/home/tester/.todos_cli/templates"))
+        );
+
+        let r = resolve_paths(None, None, None, Some(home)).unwrap();
+        assert_eq!(r.output_dir, PathBuf::from("/home/tester/.todos_cli"));
+
+        let r = resolve_paths(None, Some("relative/out"), None, Some(home)).unwrap();
+        assert_eq!(r.output_dir, PathBuf::from("relative/out"));
+
+        assert!(resolve_paths(None, None, None, None).is_err());
+    }
 
     #[test]
     fn embedded_templates_are_complete() {

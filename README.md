@@ -2,7 +2,7 @@
 
 ## Objective
 
-todos-cli is a Rust command-line tool to generate a monthly TODOs file compatible with the [Obsidian](https://obsidian.md/) software using the [Ivy Lee method](https://doodle.com/es/the-ivy-lee-method-six-tasks-to-productivity/) for productivity.
+todos-cli is a Rust command-line tool that generates a monthly TODOs **Markdown** file using the [Ivy Lee method](https://doodle.com/es/the-ivy-lee-method-six-tasks-to-productivity/) for productivity.
 
 ## Usage
 
@@ -13,14 +13,14 @@ The CLI accepts three arguments and one optional flag:
 - `--path` or `-p`: Output file path for the generated files
 - `--generate-ics`: Optional flag; generate the ICS calendar file (off by default)
 
-**Note**: If the `--path` argument is omitted it is read from env variable `TODOS_DEFAULT_PATH`.
+**Note**: Output directory precedence is `--path` > `TODOS_CLI_PATH` > `TODOS_DEFAULT_PATH` (deprecated) > `$HOME/.todos_cli`. The directory is created if it does not exist.
 
 Examples:
 
 ```sh
-cargo run -- --year 2025 --month 9 --path ~/Documents/Mapas/TODOS
+cargo run -- --year 2025 --month 9 --path ~/.todos_cli
 cargo run -- --year 2025 --month 9
-cargo run -- -y 2025 -m 9 -p ~/Documents/Mapas/TODOS
+cargo run -- -y 2025 -m 9 -p ~/.todos_cli
 cargo run -- -y 2025 -m 9
 cargo run -- -y 2025 -m 9 --generate-ics   # also writes the ICS calendar
 ```
@@ -59,18 +59,24 @@ The ICS file is generated only when `--generate-ics` is passed. Both `TODOS - YY
 
 ### ENV Setting
 
-To set the TODOS_DEFAULT_PATH env variable in all sessions:
+Set `TODOS_CLI_PATH` to choose the output directory on macOS and Linux:
 
 ```shell
-echo 'export TODOS_DEFAULT_PATH="$HOME/Documents/Mapas/TODOS"' >> ~/.zshrc
-source ~/.zshrc
+echo 'export TODOS_CLI_PATH="$HOME/.todos_cli"' >> ~/.zshrc   # zsh (macOS)
+echo 'export TODOS_CLI_PATH="$HOME/.todos_cli"' >> ~/.bashrc  # bash (Linux)
 ```
 
-To set the TODOS_DEFAULT_PATH env variable in the current session:
+When neither `--path` nor `TODOS_CLI_PATH` is set, output goes to
+`$HOME/.todos_cli`. The old `TODOS_DEFAULT_PATH` variable is still honored
+as a fallback, with a deprecation warning; rename it to `TODOS_CLI_PATH`.
+Editable template overrides can live in `$TODOS_CLI_PATH/templates`; see
+[docs/CUSTOMIZATION.md](docs/CUSTOMIZATION.md).
 
-```shell
-export TODOS_DEFAULT_PATH="$HOME/Documents/Mapas/TODOS"
-```
+## Install
+
+- **macOS (Apple silicon M1 or newer)**: `brew install FedericoAguirre/tap/todos-cli`
+- **Linux**: download the release tarball and follow
+  [docs/INSTALL-LINUX.md](docs/INSTALL-LINUX.md).
 
 ## Templates
 
@@ -209,7 +215,7 @@ Each day template includes only six tasks, following the [Ivy Lee method](https:
 
 The templates read the YYYYMMDD variable that represent the year (YYYY) in 4 digits format, the month (MM) in 2 digits format, and the day (DD) in 2 digits format.
 
-The tasks are designed to be displayed as checkboxes in the [Obsidian](https://obsidian.md/) software.
+The tasks are Markdown checkboxes.
 
 The actual contents of **1.md** template are:
 
@@ -225,7 +231,7 @@ The actual contents of **1.md** template are:
 
 ```
 
-In Obsidian, you can represent a task by adding a line like this:
+In Markdown, a task is a line like this:
 
 ```Markdown
 - [ ] <task>
@@ -233,7 +239,7 @@ In Obsidian, you can represent a task by adding a line like this:
 
 In this example, the numerals were added to keep track up to 6 TODOS per day.
 
-You can add references to other Obsidian notes putting the title name between `[[ ]]`, as in the *Ejercicio* line.
+Wiki-style references between `[[ ]]` are kept as plain text in the Markdown, as in the *Ejercicio* line.
 
 ```Markdown
 - [ ] 1. [[Ejercicio]]

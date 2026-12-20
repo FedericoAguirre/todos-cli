@@ -506,3 +506,88 @@ fn test_markdown_output_is_identical_with_and_without_flag() {
     fs::remove_dir_all(&a).unwrap();
     fs::remove_dir_all(&b).unwrap();
 }
+
+fn run_cli_env(work: &Path, envs: &[(&str, &Path)], extra_args: &[&str]) -> std::process::Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_todos-cli"));
+    cmd.args(["--year", "2026", "--month", "11"])
+        .args(extra_args)
+        .current_dir(work)
+        .env_remove("TODOS_CLI_PATH")
+        .env_remove("TODOS_DEFAULT_PATH");
+    for (key, value) in envs {
+        cmd.env(key, value);
+    }
+    cmd.output().expect("Failed to run CLI")
+}
+
+#[test]
+fn test_todos_cli_path_env_is_output_dir_and_created() {
+    let work = temp_dir("env-work");
+    let out = work.join("nested").join("out");
+    let output = run_cli_env(&work, &[("TODOS_CLI_PATH", &out)], &["--generate-ics"]);
+    assert!(
+        output.status.success(),
+        "env run should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(out.join("TODOS - 202611.md").exists());
+    assert!(out.join("TODOS - 202611.ics").exists());
+    fs::remove_dir_all(&work).unwrap();
+}
+
+#[test]
+fn test_legacy_env_fallback_warns() {
+    let work = temp_dir("legacy-work");
+    let out = temp_dir("legacy-out");
+    let output = run_cli_env(&work, &[("TODOS_DEFAULT_PATH", &out)], &[]);
+    assert!(output.status.success());
+    assert!(out.join("TODOS - 202611.md").exists());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("TODOS_DEFAULT_PATH is deprecated"),
+        "deprecation warning expected: {}",
+        stderr
+    );
+    fs::remove_dir_all(&work).unwrap();
+    fs::remove_dir_all(&out).unwrap();
+}
+
+#[test]
+fn test_default_output_is_home_dot_todos_cli() {
+    let work = temp_dir("default-work");
+    let home = temp_dir("default-home");
+    let output = run_cli_env(&work, &[("HOME", &home)], &[]);
+    assert!(
+        output.status.success(),
+        "default run should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(home.join(".todos_cli").join("TODOS - 202611.md").exists());
+    fs::remove_dir_all(&work).unwrap();
+    fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn test_templates_override_in_todos_cli_path() {
+    let work = temp_dir("override-work");
+    let base = temp_dir("override-base");
+    let templates = base.join("templates");
+    fs::create_dir_all(&templates).unwrap();
+    for entry in fs::read_dir("templates").unwrap() {
+        let path = entry.unwrap().path();
+        fs::copy(&path, templates.join(path.file_name().unwrap())).unwrap();
+    }
+    fs::write(templates.join("header.md"), "# OVERRIDE {{ YYYYMM }}\n\n").unwrap();
+
+    let output = run_cli_env(&work, &[("TODOS_CLI_PATH", &base)], &["--generate-ics"]);
+    assert!(
+        output.status.success(),
+        "override run should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let md = fs::read_to_string(base.join("TODOS - 202611.md")).unwrap();
+    assert!(md.starts_with("# OVERRIDE 202611"), "override header used");
+    assert!(base.join("TODOS - 202611.ics").exists());
+    fs::remove_dir_all(&work).unwrap();
+    fs::remove_dir_all(&base).unwrap();
+}
