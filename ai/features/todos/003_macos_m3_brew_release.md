@@ -1,6 +1,7 @@
 # macOS release installable with Homebrew (M family)
 
-Status: Ready to implement — refined with the product owner on 2026-12-19.
+Status: Implemented 2026-12-19 on branch `feature/002-003-004-releases`
+(pending the v0.5.0 release, tap repo, and HOMEBREW_TAP_TOKEN secret).
 Release version for the complete 002+003+004 set: **0.5.0**.
 Repository: https://github.com/FedericoAguirre/todos-cli
 

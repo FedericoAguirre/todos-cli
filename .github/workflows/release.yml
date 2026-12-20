@@ -2,7 +2,10 @@ name: Release
 
 # Publishes todos-cli distribution archives to a GitHub Release when a version
 # tag (e.g. v0.2.0) is pushed. Follows docs/arm-distribution-guide.md:
-#   - arm64 (Apple Silicon, macOS 14+)      -> aarch64-apple-darwin on macos-14
+#   - macos-arm64 (Apple silicon M1+, macOS 14+, speed profile,
+#     -C target-cpu=apple-m1; feature 003)  -> aarch64-apple-darwin
+#   - The macOS asset feeds the Homebrew tap formula, updated automatically
+#     in the release job (needs the HOMEBREW_TAP_TOKEN secret).
 #   - arm-unknown-linux-gnueabihf (.2.31)   -> native ARMv6 build in Raspbian bullseye (glibc 2.31)
 #   - x86_64                                -> x86_64-unknown-linux-gnu
 
@@ -16,6 +19,8 @@ env:
   # Adjust these two paths to match where the files live in your repository.
   TEMPLATES_DIR: templates
   GUIDE_SRC: docs/arm-distribution-guide.md
+  CUSTOMIZATION_SRC: docs/CUSTOMIZATION.md
+  INSTALL_LINUX_SRC: docs/INSTALL-LINUX.md
   CARGO_TERM_COLOR: always
   # M3 requires macOS 14 (Sonoma) or newer.
   MACOSX_DEPLOYMENT_TARGET: "14.0"
@@ -30,18 +35,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - arch: arm64
-            label: "arm64 (Apple Silicon, macOS 14+)"
-            # Intel macOS runners cross-compile to aarch64-apple-darwin with the Xcode SDK.
-            runs_on: macos-13
+          - arch: macos-arm64
+            label: "macos-arm64 (Apple silicon M1+, macOS 14+)"
+            runs_on: macos-14
             target: aarch64-apple-darwin
             linker_pkg: ""
             linker: ""
             linker_env: ""
             file_pattern: "Mach-O 64-bit.*arm64"
             hash_cmd: shasum -a 256
-            artifact_key: arm64
-            binary_dir: target/aarch64-apple-darwin/release
+            artifact_key: macos-arm64
+            # Speed profile tuned for the whole M family (feature 003).
+            profile: speed
+            rustflags: "-C target-cpu=apple-m1"
+            binary_dir: target/aarch64-apple-darwin/speed
+            extra_doc_src: docs/CUSTOMIZATION.md
+            extra_doc_name: CUSTOMIZATION.md
             native: false
           - arch: arm-unknown-linux-gnueabihf.2.31
             # Built natively for ARMv6: cross-compiling with Debian armhf produces
@@ -55,7 +64,11 @@ jobs:
             linker_env: ""
             file_pattern: "32-bit.*ARM.*EABI5"
             artifact_key: arm-gnueabihf-231
+            profile: release
+            rustflags: ""
             binary_dir: target/release
+            extra_doc_src: docs/INSTALL-LINUX.md
+            extra_doc_name: INSTALL-LINUX.md
             native: true
           - arch: x86_64
             label: "x86_64"
@@ -67,7 +80,11 @@ jobs:
             linker_env: ""
             file_pattern: "64-bit.*x86-64"
             artifact_key: x86_64
+            profile: release
+            rustflags: ""
             binary_dir: target/x86_64-unknown-linux-gnu/release
+            extra_doc_src: docs/INSTALL-LINUX.md
+            extra_doc_name: INSTALL-LINUX.md
             native: false
 
     steps:
@@ -105,9 +122,11 @@ jobs:
         with:
           key: ${{ matrix.arch }}
 
-      - name: Build (release profile)
+      - name: Build (${{ matrix.profile }} profile)
         if: '!matrix.native'
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: cargo build --profile ${{ matrix.profile }} --locked --target ${{ matrix.target }}
 
       - name: Build (release profile, native ARMv6 via qemu-user)
         if: matrix.native
@@ -207,6 +226,12 @@ jobs:
           fi
           cp "${GUIDE_SRC}" "${STAGE}/ARM-DISTRIBUTION-GUIDE.md"
 
+          if [ ! -f "${{ matrix.extra_doc_src }}" ]; then
+            echo "::error::Missing document: ${{ matrix.extra_doc_src }}"
+            exit 1
+          fi
+          cp "${{ matrix.extra_doc_src }}" "${STAGE}/${{ matrix.extra_doc_name }}"
+
           tar -czf "${NAME}.tar.gz" -C stage "${NAME}"
 
           # Release assets
@@ -225,6 +250,7 @@ jobs:
           REQUIRED=(
             "${NAME}/${BIN_NAME}"
             "${NAME}/ARM-DISTRIBUTION-GUIDE.md"
+            "${NAME}/${{ matrix.extra_doc_name }}"
             "${NAME}/templates/header.md"
             "${NAME}/templates/1.md"
             "${NAME}/templates/2.md"
@@ -257,6 +283,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout (for the tap formula template)
+        uses: actions/checkout@v4
+
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
@@ -279,3 +308,12 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           prerelease: ${{ contains(github.ref_name, '-') }}
+
+      - name: Update Homebrew tap formula
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          SHA256="$(awk '{print $1}' "dist/todos-cli-${VERSION}-macos-arm64.tar.gz.sha256")"
+          bash scripts/update-tap-formula.sh "$VERSION" "$SHA256"
