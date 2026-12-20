@@ -10,6 +10,71 @@ use tera::{Context, Tera};
 use crate::calendar::generate_ics;
 use crate::parser::{CsvParser, MdParser};
 
+/// Templates embedded into the binary at compile time, so the deployed
+/// binary works on its own without a `templates/` folder next to it.
+/// A `templates/` folder on disk (current directory first, then next to
+/// the executable) still takes precedence, so templates stay editable
+/// without recompiling when the folder is shipped alongside the binary.
+const EMBEDDED_TEMPLATES: &[(&str, &str)] = &[
+    ("header.md", include_str!("../templates/header.md")),
+    ("1.md", include_str!("../templates/1.md")),
+    ("2.md", include_str!("../templates/2.md")),
+    ("3.md", include_str!("../templates/3.md")),
+    ("4.md", include_str!("../templates/4.md")),
+    ("5.md", include_str!("../templates/5.md")),
+    ("6.md", include_str!("../templates/6.md")),
+    ("7.md", include_str!("../templates/7.md")),
+];
+
+/// Scheduling rules embedded into the binary; see `EMBEDDED_TEMPLATES`.
+pub const EMBEDDED_DUE_TIMES_CSV: &str = include_str!("../templates/todos_due_times.csv");
+
+fn disk_templates_dir() -> Option<PathBuf> {
+    let cwd = PathBuf::from("templates");
+    if cwd.join("header.md").is_file() {
+        return Some(cwd);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let candidate = dir.join("templates");
+            if candidate.join("header.md").is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Path to the on-disk scheduling rules, if a `templates/` folder is
+/// present in the current directory or next to the executable.
+///
+/// A present-but-incomplete `templates/` folder is an error, not a reason
+/// to silently fall back to the embedded rules: the caller asked for the
+/// on-disk override, so a missing `todos_due_times.csv` must fail loudly
+/// instead of generating a calendar from possibly stale embedded data.
+/// The embedded rules are only used when there is no `templates/` folder
+/// at all, i.e. the binary was deployed on its own.
+pub fn disk_due_times_path() -> Option<PathBuf> {
+    disk_templates_dir().map(|dir| dir.join("todos_due_times.csv"))
+}
+
+fn load_tera() -> Result<Tera, Box<dyn std::error::Error>> {
+    let mut tera = Tera::default();
+    match disk_templates_dir() {
+        Some(dir) => {
+            tera.add_template_files(
+                EMBEDDED_TEMPLATES
+                    .iter()
+                    .map(|(name, _)| (dir.join(name), Some(*name))),
+            )?;
+        }
+        None => {
+            tera.add_raw_templates(EMBEDDED_TEMPLATES.iter().copied())?;
+        }
+    }
+    Ok(tera)
+}
+
 pub struct Todos {
     // Add fields as needed, e.g. year, month, days, etc.
     pub year: i32,
@@ -48,7 +113,7 @@ pub fn create_todos_file(todos: &Todos) -> Result<(), Box<dyn std::error::Error>
 
     let output_path = todos.path.clone().join(&filename);
 
-    let tera = Tera::new("templates/*.md")?;
+    let tera = load_tera()?;
 
     let mut context = Context::new();
     let yyyymm = format!("{:04}{:02}", todos.year, todos.month);
@@ -82,12 +147,22 @@ pub fn create_todos_file(todos: &Todos) -> Result<(), Box<dyn std::error::Error>
 /// Scheduling rules are read from `rules_path`; any failure is returned to the
 /// caller so the CLI can report it and exit non-zero without leaving a partial file.
 pub fn create_ics_file(todos: &Todos, rules_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let csv = fs::read_to_string(rules_path)?;
+    create_ics_file_from_csv(todos, &csv)
+}
+
+/// Like `create_ics_file`, but using the scheduling rules embedded into
+/// the binary from `templates/todos_due_times.csv` at compile time.
+pub fn create_ics_file_embedded(todos: &Todos) -> Result<(), Box<dyn std::error::Error>> {
+    create_ics_file_from_csv(todos, EMBEDDED_DUE_TIMES_CSV)
+}
+
+fn create_ics_file_from_csv(todos: &Todos, csv: &str) -> Result<(), Box<dyn std::error::Error>> {
     let md_filename = format!("TODOS - {:04}{:02}.md", todos.year, todos.month);
     let md_content = fs::read_to_string(todos.path.join(md_filename))?;
     let items = MdParser::parse(&md_content);
 
-    let csv = fs::read_to_string(rules_path)?;
-    let rules = CsvParser::parse(&csv);
+    let rules = CsvParser::parse(csv);
     if rules.is_empty() {
         return Err("no valid scheduling rules found in calendar data".into());
     }
@@ -105,6 +180,23 @@ pub fn create_ics_file(todos: &Todos, rules_path: &Path) -> Result<(), Box<dyn s
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn embedded_templates_are_complete() {
+        // The deployed binary must carry templates/ inside it: header,
+        // one template per weekday, and the ICS scheduling rules.
+        assert_eq!(EMBEDDED_TEMPLATES.len(), 8);
+        for (name, content) in EMBEDDED_TEMPLATES {
+            assert!(!content.trim().is_empty(), "embedded {name} is empty");
+        }
+        assert!(!CsvParser::parse(EMBEDDED_DUE_TIMES_CSV).is_empty());
+        let mut tera = Tera::default();
+        tera.add_raw_templates(EMBEDDED_TEMPLATES.iter().copied())
+            .unwrap();
+        let mut context = Context::new();
+        context.insert("YYYYMM", "202612");
+        assert!(tera.render("header.md", &context).is_ok());
+    }
 
     #[test]
     fn test_get_days_31_days_month() {

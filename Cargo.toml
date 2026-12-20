@@ -17,3 +17,16 @@ strip = "debuginfo"
 lto = true
 panic = "abort"
 incremental = true
+
+# Runtime-speed build for deployment on Apple M3:
+#   RUSTFLAGS="-C target-cpu=apple-m3" cargo build --profile speed --target aarch64-apple-darwin
+# See scripts/build-m3.sh and .github/workflows/build-macos-m3.yml.
+[profile.speed]
+inherits = "release"
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+incremental = false
+debug = 0
