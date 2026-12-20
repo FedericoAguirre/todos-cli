@@ -37,7 +37,7 @@ jobs:
         include:
           - arch: macos-arm64
             label: "macos-arm64 (Apple silicon M1+, macOS 14+)"
-            runs_on: macos-14
+            runs_on: macos-15
             target: aarch64-apple-darwin
             linker_pkg: ""
             linker: ""
