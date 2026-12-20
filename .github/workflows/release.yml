@@ -166,7 +166,11 @@ jobs:
             cp target/arm-unknown-linux-gnueabihf/release/todos-cli target/release/todos-cli
           '
           sudo chown -R "$(id -u):$(id -g)" "$SYSROOT/work/target"
-          cp -R "$SYSROOT/work/target" "$PWD/target"
+          # Copy contents, not the directory itself: when the cargo cache
+          # restored ./target, `cp -R src/target ./target` would nest the
+          # binary at target/target/release/ and packaging would not find it.
+          mkdir -p "$PWD/target"
+          cp -R "$SYSROOT/work/target/." "$PWD/target/"
 
       - name: Confirm architecture identity (${{ matrix.label }})
         run: |
