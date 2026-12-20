@@ -1,0 +1,42 @@
+name: Build macOS M3 (Gitflow)
+
+# Gitflow: integration on develop, stabilization on release/* and hotfix/*,
+# production on main. Pull requests into develop/main are verified before
+# merge. Version tags are intentionally not a trigger here: the existing
+# release.yml already owns tag builds and GitHub Release publishing.
+on:
+  push:
+    branches:
+      - develop
+      - "release/**"
+      - "hotfix/**"
+      - main
+  pull_request:
+    branches:
+      - develop
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-macos-m3-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-m3:
+    name: todos-cli / aarch64-apple-darwin / apple-m3
+    # Standard GitHub-hosted Apple Silicon runner (M1). That is fine:
+    # RUSTFLAGS tunes codegen for apple-m3 regardless of the runner CPU.
+    # For a truly local build on your own M3, use scripts/build-m3.sh, or
+    # register the M3 as a self-hosted runner and change runs-on to:
+    #   [self-hosted, macOS, ARM64]
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Build for Apple M3 (speed profile)
+        uses: ./.github/actions/build-m3

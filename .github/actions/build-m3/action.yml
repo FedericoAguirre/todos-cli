@@ -1,0 +1,68 @@
+name: Build todos-cli for Apple M3 (speed)
+description: >-
+  Compile the Rust project for aarch64-apple-darwin tuned for Apple M3,
+  using the Cargo "speed" profile (fat LTO, one codegen unit, opt-level 3).
+
+inputs:
+  upload-artifact:
+    description: Upload the compiled binary as a workflow artifact
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Install Rust (stable, aarch64-apple-darwin)
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: aarch64-apple-darwin
+
+    - name: Cache Cargo registry and build artifacts
+      uses: Swatinem/rust-cache@v2
+      with:
+        key: aarch64-apple-darwin-speed-apple-m3
+
+    - name: Build (speed profile, tuned for Apple M3)
+      shell: bash
+      env:
+        # Tune codegen for the deployment CPU, not the runner CPU.
+        # The binary is for M3 machines; do not expect it to run on M1/M2.
+        RUSTFLAGS: "-C target-cpu=apple-m3"
+        # M3 Macs shipped with macOS 14 (Sonoma) or later.
+        MACOSX_DEPLOYMENT_TARGET: "14.0"
+        CARGO_TERM_COLOR: always
+      run: |
+        set -euo pipefail
+        # Templates are embedded into the binary via include_str! in src/lib.rs,
+        # so they must exist at compile time. Fail early if they do not.
+        for f in header.md 1.md 2.md 3.md 4.md 5.md 6.md 7.md todos_due_times.csv; do
+          test -f "templates/$f" || { echo "Missing templates/$f" >&2; exit 1; }
+        done
+        locked=""
+        [ -f Cargo.lock ] && locked="--locked"
+        cargo build --profile speed --target aarch64-apple-darwin $locked
+
+    - name: Stage binary and templates
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p dist/templates
+        # Copy every executable produced by the speed profile (usually: todos-cli).
+        find target/aarch64-apple-darwin/speed -maxdepth 1 -type f -perm +111 \
+          ! -name '*.d' -exec cp {} dist/ \;
+        # Also ship templates/ next to the binary as an editable override.
+        # The binary embeds them too, so it still works if copied on its own.
+        cp templates/*.md templates/todos_due_times.csv dist/templates/
+        test -f dist/templates/header.md
+        test -f dist/templates/todos_due_times.csv
+        ls -lhR dist
+        file dist/todos-cli
+
+    - name: Upload artifact
+      if: inputs.upload-artifact == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: todos-cli-macos-arm64-m3-${{ github.sha }}
+        path: dist/
+        if-no-files-found: error
+        retention-days: 14

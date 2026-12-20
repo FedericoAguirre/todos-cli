@@ -1,6 +1,8 @@
 use clap::Parser;
-use std::path::{Path, PathBuf};
-use todos_cli::{Todos, create_ics_file, create_todos_file};
+use std::path::PathBuf;
+use todos_cli::{
+    Todos, create_ics_file, create_ics_file_embedded, create_todos_file, disk_due_times_path,
+};
 
 /// Command line arguments for todos-cli
 #[derive(Parser)]
@@ -42,8 +44,13 @@ fn main() {
     }
 
     if args.generate_ics {
-        let rules_path = Path::new("templates/todos_due_times.csv");
-        if let Err(e) = create_ics_file(&todos, rules_path) {
+        // Prefer an on-disk templates/ folder (editable override); fall
+        // back to the rules embedded into the binary at compile time.
+        let result = match disk_due_times_path() {
+            Some(rules_path) => create_ics_file(&todos, &rules_path),
+            None => create_ics_file_embedded(&todos),
+        };
+        if let Err(e) = result {
             eprintln!("Error creating ICS calendar: {}", e);
             std::process::exit(1);
         }
